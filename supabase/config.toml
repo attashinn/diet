@@ -1,0 +1,13 @@
+project_id = "jfdebpnikfhihgauwxvo"
+
+[functions.invite-user]
+verify_jwt = false
+
+[functions.send-welcome-email]
+verify_jwt = false
+
+[functions.class-notification]
+verify_jwt = false
+
+[functions.system-notification]
+verify_jwt = false

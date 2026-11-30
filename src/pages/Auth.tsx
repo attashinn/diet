@@ -1,0 +1,765 @@
+import { useState, useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useAuth, DemoRole } from '@/hooks/useAuth';
+import { supabase } from '@/integrations/supabase/client';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { useToast } from '@/hooks/use-toast';
+import { Eye, EyeOff, Mail, Lock, User, GraduationCap, Users, ArrowLeft, CheckCircle2, Loader2, ShieldCheck, DollarSign } from 'lucide-react';
+import { Separator } from '@/components/ui/separator';
+import dietLogo from '@/assets/diet-logo.jpeg';
+
+type AuthView = 'auth' | 'forgot-password' | 'reset-password';
+
+const Auth = () => {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { user, signIn, signUp, signInWithDemo, loading } = useAuth();
+  const { toast } = useToast();
+  
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [view, setView] = useState<AuthView>('auth');
+  
+  // Login form state
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  
+  // Signup form state
+  const [signupEmail, setSignupEmail] = useState('');
+  const [signupPassword, setSignupPassword] = useState('');
+  const [signupFullName, setSignupFullName] = useState('');
+  const [signupRole, setSignupRole] = useState<'teacher' | 'student'>('student');
+
+  // Forgot password state
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetEmailSent, setResetEmailSent] = useState(false);
+
+  // Reset password state
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [passwordResetSuccess, setPasswordResetSuccess] = useState(false);
+
+  // Check for password reset token in URL
+  useEffect(() => {
+    const accessToken = searchParams.get('access_token');
+    const type = searchParams.get('type');
+    
+    if (type === 'recovery' || accessToken) {
+      setView('reset-password');
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (user && !loading && view === 'auth') {
+      navigate('/');
+    }
+  }, [user, loading, navigate, view]);
+
+  const validateEmail = (email: string) => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    return emailRegex.test(email);
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!validateEmail(loginEmail)) {
+      toast({
+        title: "Invalid Email",
+        description: "Please enter a valid email address.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (loginPassword.length < 6) {
+      toast({
+        title: "Invalid Password",
+        description: "Password must be at least 6 characters.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    
+    const { error } = await signIn(loginEmail, loginPassword);
+    
+    if (error) {
+      toast({
+        title: "Sign In Failed",
+        description: error.message === "Invalid login credentials" 
+          ? "Invalid email or password" 
+          : error.message,
+        variant: "destructive"
+      });
+    } else {
+      toast({
+        title: "Welcome Back!",
+        description: "Signed in successfully",
+      });
+    }
+    
+    setIsSubmitting(false);
+  };
+
+  const handleSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!signupFullName.trim()) {
+      toast({
+        title: "Name Required",
+        description: "Please enter your full name.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (!validateEmail(signupEmail)) {
+      toast({
+        title: "Invalid Email",
+        description: "Please enter a valid email address.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (signupPassword.length < 6) {
+      toast({
+        title: "Password Too Short",
+        description: "Password must be at least 6 characters.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    
+    const { error } = await signUp(signupEmail, signupPassword, signupFullName, signupRole);
+    
+    if (error) {
+      if (error.message.includes("already registered")) {
+        toast({
+          title: "Account Exists",
+          description: "An account with this email already exists. Please sign in.",
+          variant: "destructive"
+        });
+      } else {
+        toast({
+          title: "Registration Failed",
+          description: error.message,
+          variant: "destructive"
+        });
+      }
+    } else {
+      toast({
+        title: "Registration Successful!",
+        description: "Your account has been created. Please sign in.",
+      });
+    }
+    
+    setIsSubmitting(false);
+  };
+
+  const handleForgotPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (!validateEmail(forgotEmail)) {
+      toast({
+        title: "Invalid Email",
+        description: "Please enter a valid email address.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    
+    try {
+      const redirectUrl = `${window.location.origin}/auth`;
+      const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail, {
+        redirectTo: redirectUrl
+      });
+
+      if (error) throw error;
+      
+      setResetEmailSent(true);
+      toast({
+        title: "Email Sent",
+        description: "A password reset link has been dispatched to your email.",
+      });
+    } catch (err: any) {
+      toast({
+        title: "Error Occurred",
+        description: err.message || "Could not send password reset email.",
+        variant: "destructive"
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    
+    if (newPassword.length < 6) {
+      toast({
+        title: "Password Too Short",
+        description: "Password must be at least 6 characters.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    if (newPassword !== confirmPassword) {
+      toast({
+        title: "Passwords Do Not Match",
+        description: "Both password fields must be identical.",
+        variant: "destructive"
+      });
+      return;
+    }
+
+    setIsSubmitting(true);
+    
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: newPassword
+      });
+
+      if (error) throw error;
+      
+      setPasswordResetSuccess(true);
+      toast({
+        title: "Success!",
+        description: "Password has been successfully changed.",
+      });
+
+      setTimeout(() => {
+        navigate('/');
+      }, 2000);
+    } catch (err: any) {
+      toast({
+        title: "Error Occurred",
+        description: err.message || "Failed to update password.",
+        variant: "destructive"
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setIsGoogleLoading(true);
+    try {
+      const redirectUrl = `${window.location.origin}/`;
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: redirectUrl
+        }
+      });
+
+      if (error) throw error;
+    } catch (err: any) {
+      toast({
+        title: "Google Sign In Failed",
+        description: err.message || "Failed to sign in with Google.",
+        variant: "destructive"
+      });
+      setIsGoogleLoading(false);
+    }
+  };
+
+  const handleDemoLogin = (role: DemoRole) => {
+    signInWithDemo(role);
+    const roleLabels: Record<DemoRole, string> = {
+      admin: 'Administrator',
+      teacher: 'Teacher',
+      student: 'Student',
+      accountant: 'Accountant'
+    };
+    toast({
+      title: "Welcome!",
+      description: `Signed in successfully as ${roleLabels[role]}`,
+    });
+    navigate('/');
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full" />
+      </div>
+    );
+  }
+
+  // Forgot Password View
+  if (view === 'forgot-password') {
+    return (
+      <div className="min-h-screen bg-background relative overflow-hidden flex items-center justify-center p-4">
+        <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          <div className="absolute -top-40 -right-40 w-80 h-80 rounded-full bg-primary/5 blur-3xl" />
+          <div className="absolute -bottom-40 -left-40 w-80 h-80 rounded-full bg-secondary/10 blur-3xl" />
+        </div>
+
+        <Card className="w-full max-w-md relative z-10 glass-card">
+          <CardHeader className="text-center space-y-4">
+            <div className="mx-auto">
+              <img 
+                src={dietLogo} 
+                alt="Daffodil Institute Logo" 
+                className="w-20 h-20 object-contain mx-auto"
+              />
+            </div>
+            <div>
+              <CardTitle className="text-xl font-bold text-foreground">
+                Forgot Password?
+              </CardTitle>
+              <CardDescription className="text-muted-foreground">
+                A password reset link will be sent to your email address
+              </CardDescription>
+            </div>
+          </CardHeader>
+          
+          <CardContent>
+            {resetEmailSent ? (
+              <div className="text-center space-y-4">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8 text-primary" />
+                </div>
+                <div>
+                  <h3 className="font-semibold text-lg">Email Sent!</h3>
+                  <p className="text-muted-foreground text-sm mt-2">
+                    A password reset link has been dispatched to <strong>{forgotEmail}</strong>. 
+                    Please check your inbox.
+                  </p>
+                </div>
+                <Button 
+                  variant="outline" 
+                  className="w-full"
+                  onClick={() => {
+                    setView('auth');
+                    setResetEmailSent(false);
+                    setForgotEmail('');
+                  }}
+                >
+                  <ArrowLeft className="w-4 h-4 mr-2" />
+                  Back to Sign In
+                </Button>
+              </div>
+            ) : (
+              <form onSubmit={handleForgotPassword} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="forgot-email">Email Address</Label>
+                  <div className="relative">
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="forgot-email"
+                      type="email"
+                      placeholder="your.email@example.com"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      className="pl-10"
+                      required
+                    />
+                  </div>
+                </div>
+                
+                <Button type="submit" className="w-full gradient-primary" disabled={isSubmitting}>
+                  {isSubmitting ? "Sending Link..." : "Send Reset Link"}
+                </Button>
+
+                <Button 
+                  type="button" 
+                  variant="ghost" 
+                  className="w-full"
+                  onClick={() => setView('auth')}
+                >
+                  <ArrowLeft className="w-4 h-4 mr-2" />
+                  Back to Sign In
+                </Button>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  // Reset Password View
+  if (view === 'reset-password') {
+    return (
+      <div className="min-h-screen bg-background relative overflow-hidden flex items-center justify-center p-4">
+        <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          <div className="absolute -top-40 -right-40 w-80 h-80 rounded-full bg-primary/5 blur-3xl" />
+          <div className="absolute -bottom-40 -left-40 w-80 h-80 rounded-full bg-secondary/10 blur-3xl" />
+        </div>
+
+        <Card className="w-full max-w-md relative z-10 glass-card">
+          <CardHeader className="text-center space-y-4">
+            <div className="mx-auto">
+              <img 
+                src={dietLogo} 
+                alt="Daffodil Institute Logo" 
+                className="w-20 h-20 object-contain mx-auto"
+              />
+            </div>
+            <div>
+              <CardTitle className="text-xl font-bold text-foreground">
+                Set New Password
+              </CardTitle>
+              <CardDescription className="text-muted-foreground">
+                Choose a secure password for your account
+              </CardDescription>
+            </div>
+          </CardHeader>
+          
+          <CardContent>
+            {passwordResetSuccess ? (
+              <div className="text-center space-y-4">
+                <div className="w-16 h-16 bg-primary/10 rounded-full flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-8 h-8 text-primary" />
+                </div>
+                <div>
+                  <h3 className="font-semibold text-lg">Password Changed!</h3>
+                  <p className="text-muted-foreground text-sm mt-2">
+                    Your password has been successfully updated. Redirecting to homepage...
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleResetPassword} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="new-password">New Password</Label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="new-password"
+                      type={showNewPassword ? "text" : "password"}
+                      placeholder="New password (minimum 6 characters)"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="pl-10 pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword(!showNewPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                
+                <div className="space-y-2">
+                  <Label htmlFor="confirm-password">Confirm Password</Label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="confirm-password"
+                      type={showNewPassword ? "text" : "password"}
+                      placeholder="Repeat password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      className="pl-10"
+                      required
+                    />
+                  </div>
+                  {confirmPassword && newPassword !== confirmPassword && (
+                    <p className="text-xs text-destructive">Passwords do not match</p>
+                  )}
+                </div>
+                
+                <Button 
+                  type="submit" 
+                  className="w-full gradient-primary" 
+                  disabled={isSubmitting || newPassword.length < 6 || newPassword !== confirmPassword}
+                >
+                  {isSubmitting ? "Setting Password..." : "Set Password"}
+                </Button>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background relative overflow-hidden flex items-center justify-center p-4">
+      {/* Background decoration */}
+      <div className="absolute inset-0 overflow-hidden pointer-events-none">
+        <div className="absolute -top-40 -right-40 w-80 h-80 rounded-full bg-primary/5 blur-3xl" />
+        <div className="absolute -bottom-40 -left-40 w-80 h-80 rounded-full bg-secondary/10 blur-3xl" />
+      </div>
+
+      <Card className="w-full max-w-md relative z-10 glass-card">
+        <CardHeader className="text-center space-y-4">
+          <div className="mx-auto">
+            <img 
+              src={dietLogo} 
+              alt="Daffodil Institute Logo" 
+              className="w-20 h-20 object-contain mx-auto"
+            />
+          </div>
+          <div>
+            <CardTitle className="text-xl font-bold text-foreground">
+              Daffodil Institute
+            </CardTitle>
+            <CardDescription className="text-muted-foreground text-xs">
+              Academic Assessment & Management System
+            </CardDescription>
+          </div>
+        </CardHeader>
+        
+        <CardContent>
+          <Tabs defaultValue="login" className="w-full">
+            <TabsList className="grid w-full grid-cols-2 mb-6">
+              <TabsTrigger value="login">Sign In</TabsTrigger>
+              <TabsTrigger value="signup">Register</TabsTrigger>
+            </TabsList>
+            
+            <TabsContent value="login">
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="login-email">Email Address</Label>
+                  <div className="relative">
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="login-email"
+                      type="email"
+                      placeholder="your.email@example.com"
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      className="pl-10"
+                      required
+                    />
+                  </div>
+                </div>
+                
+                <div className="space-y-2">
+                  <Label htmlFor="login-password">Password</Label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="login-password"
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Enter your password"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      className="pl-10 pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-right">
+                  <button
+                    type="button"
+                    onClick={() => setView('forgot-password')}
+                    className="text-xs text-primary hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+                
+                <Button type="submit" className="w-full gradient-primary text-primary-foreground shadow-sm" disabled={isSubmitting}>
+                  {isSubmitting ? "Signing in..." : "Sign In"}
+                </Button>
+
+                <div className="relative my-4">
+                  <Separator />
+                  <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 bg-card px-2 text-xs text-muted-foreground">
+                    or
+                  </span>
+                </div>
+
+                <Button 
+                  type="button" 
+                  variant="outline" 
+                  className="w-full text-xs" 
+                  onClick={handleGoogleLogin}
+                  disabled={isGoogleLoading}
+                >
+                  {isGoogleLoading ? (
+                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  ) : (
+                    <svg className="w-4 h-4 mr-2" viewBox="0 0 24 24">
+                      <path
+                        fill="currentColor"
+                        d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
+                      />
+                      <path
+                        fill="currentColor"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                      <path
+                        fill="currentColor"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
+                      />
+                      <path
+                        fill="currentColor"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                    </svg>
+                  )}
+                  {isGoogleLoading ? "Please wait..." : "Continue with Google"}
+                </Button>
+
+                <div className="mt-6 pt-4 border-t border-border/60">
+                  <p className="text-xs text-center text-muted-foreground font-medium mb-3">
+                    🚀 1-Click Instant Demo Access (No Password Required):
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="text-xs h-9 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-300 border border-purple-500/20 font-medium"
+                      onClick={() => handleDemoLogin('admin')}
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Admin
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="text-xs h-9 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/20 font-medium"
+                      onClick={() => handleDemoLogin('teacher')}
+                    >
+                      <Users className="w-3.5 h-3.5 mr-1" /> Teacher
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="text-xs h-9 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/20 font-medium"
+                      onClick={() => handleDemoLogin('student')}
+                    >
+                      <GraduationCap className="w-3.5 h-3.5 mr-1" /> Student
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      className="text-xs h-9 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/20 font-medium"
+                      onClick={() => handleDemoLogin('accountant')}
+                    >
+                      <DollarSign className="w-3.5 h-3.5 mr-1" /> Accounts
+                    </Button>
+                  </div>
+                  <p className="text-[11px] text-center text-muted-foreground/80 mt-2">
+                    Or sign in with any email (e.g. <span className="font-mono">admin@test.com</span> / <span className="font-mono">123456</span>)
+                  </p>
+                </div>
+              </form>
+            </TabsContent>
+            
+            <TabsContent value="signup">
+              <form onSubmit={handleSignup} className="space-y-4">
+                <div className="space-y-2">
+                  <Label htmlFor="signup-name">Full Name</Label>
+                  <div className="relative">
+                    <User className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="signup-name"
+                      type="text"
+                      placeholder="Your full name"
+                      value={signupFullName}
+                      onChange={(e) => setSignupFullName(e.target.value)}
+                      className="pl-10"
+                      required
+                    />
+                  </div>
+                </div>
+                
+                <div className="space-y-2">
+                  <Label htmlFor="signup-email">Email Address</Label>
+                  <div className="relative">
+                    <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="signup-email"
+                      type="email"
+                      placeholder="your.email@example.com"
+                      value={signupEmail}
+                      onChange={(e) => setSignupEmail(e.target.value)}
+                      className="pl-10"
+                      required
+                    />
+                  </div>
+                </div>
+                
+                <div className="space-y-2">
+                  <Label htmlFor="signup-password">Password</Label>
+                  <div className="relative">
+                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                    <Input
+                      id="signup-password"
+                      type={showPassword ? "text" : "password"}
+                      placeholder="Password (minimum 6 characters)"
+                      value={signupPassword}
+                      onChange={(e) => setSignupPassword(e.target.value)}
+                      className="pl-10 pr-10"
+                      required
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                
+                <div className="space-y-3">
+                  <Label>I am a:</Label>
+                  <RadioGroup value={signupRole} onValueChange={(v) => setSignupRole(v as 'teacher' | 'student')}>
+                    <div className="flex gap-4">
+                      <div className="flex items-center space-x-2 flex-1 p-3 rounded-lg border border-border hover:border-primary/50 cursor-pointer transition-colors">
+                        <RadioGroupItem value="teacher" id="role-teacher" />
+                        <Label htmlFor="role-teacher" className="flex items-center gap-2 cursor-pointer text-xs font-medium">
+                          <Users className="w-4 h-4 text-primary" />
+                          <span>Teacher</span>
+                        </Label>
+                      </div>
+                      <div className="flex items-center space-x-2 flex-1 p-3 rounded-lg border border-border hover:border-primary/50 cursor-pointer transition-colors">
+                        <RadioGroupItem value="student" id="role-student" />
+                        <Label htmlFor="role-student" className="flex items-center gap-2 cursor-pointer text-xs font-medium">
+                          <GraduationCap className="w-4 h-4 text-secondary" />
+                          <span>Student</span>
+                        </Label>
+                      </div>
+                    </div>
+                  </RadioGroup>
+                </div>
+                
+                <Button type="submit" className="w-full gradient-primary text-primary-foreground shadow-sm" disabled={isSubmitting}>
+                  {isSubmitting ? "Creating Account..." : "Create Account"}
+                </Button>
+              </form>
+            </TabsContent>
+          </Tabs>
+        </CardContent>
+      </Card>
+    </div>
+  );
+};
+
+export default Auth;

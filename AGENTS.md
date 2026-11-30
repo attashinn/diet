@@ -1,0 +1,1 @@
+- Keep evaluation-sheet section filtering and attendance summaries as pure helpers in `src/lib/evaluation-sheet.ts` so PDF/Excel exports share tested calculations.
