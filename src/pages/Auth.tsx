@@ -56,11 +56,34 @@ const Auth = () => {
     }
   }, [searchParams]);
 
-  useEffect(() => {
-    if (user && !loading && view === 'auth') {
-      navigate('/');
+  const navigateToRoleDashboard = async (userId?: string, userEmail?: string) => {
+    let userRole = '';
+    if (userId) {
+      try {
+        const { data } = await supabase.rpc('get_user_role', { _user_id: userId });
+        if (data) userRole = data as string;
+      } catch {}
+      if (!userRole) {
+        try {
+          const { data } = await supabase.from('profiles').select('role').eq('user_id', userId).single();
+          if (data?.role) userRole = data.role;
+        } catch {}
+      }
     }
-  }, [user, loading, navigate, view]);
+    
+    if (!userRole && userEmail) {
+      if (userEmail.includes('teacher')) userRole = 'teacher';
+      else if (userEmail.includes('student')) userRole = 'student';
+      else if (userEmail.includes('account')) userRole = 'accountant';
+      else if (userEmail.includes('admin')) userRole = 'admin';
+    }
+
+    if (userRole === 'admin') navigate('/admin');
+    else if (userRole === 'teacher') navigate('/teacher');
+    else if (userRole === 'student') navigate('/student');
+    else if (userRole === 'accountant') navigate('/accounts');
+    else navigate('/');
+  };
 
   const validateEmail = (email: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -105,6 +128,9 @@ const Auth = () => {
         title: "Welcome Back!",
         description: "Signed in successfully",
       });
+      const savedUser = localStorage.getItem('neon_auth_user');
+      const parsed = savedUser ? JSON.parse(savedUser) : null;
+      await navigateToRoleDashboard(parsed?.id, loginEmail);
     }
     
     setIsSubmitting(false);
@@ -280,13 +306,16 @@ const Auth = () => {
 
   const handleDemoLogin = async (role: DemoRole) => {
     setIsSubmitting(true);
-    const credentials: Record<DemoRole, { email: string; pass: string; label: string }> = {
-      admin: { email: 'admin@daffodil.ac.bd', pass: 'DietAdmin2026!#', label: 'Administrator' },
-      teacher: { email: 'teacher@daffodil.ac.bd', pass: 'DietTeacher2026!#', label: 'Teacher' },
-      student: { email: 'student1@daffodil.ac.bd', pass: 'DietStudent2026!#', label: 'Student' },
-      accountant: { email: 'accounts@daffodil.ac.bd', pass: 'DietAccounts2026!#', label: 'Accountant' }
+    const credentials: Record<DemoRole, { email: string; pass: string; label: string; dest: string }> = {
+      admin: { email: 'admin@daffodil.ac.bd', pass: 'DietAdmin2026!#', label: 'Administrator', dest: '/admin' },
+      teacher: { email: 'teacher@daffodil.ac.bd', pass: 'DietTeacher2026!#', label: 'Teacher', dest: '/teacher' },
+      student: { email: 'student1@daffodil.ac.bd', pass: 'DietStudent2026!#', label: 'Student', dest: '/student' },
+      accountant: { email: 'accounts@daffodil.ac.bd', pass: 'DietAccounts2026!#', label: 'Accountant', dest: '/accounts' }
     };
     const cred = credentials[role];
+    setLoginEmail(cred.email);
+    setLoginPassword(cred.pass);
+
     const { error } = await signIn(cred.email, cred.pass);
     if (error) {
       toast({
@@ -299,7 +328,7 @@ const Auth = () => {
         title: "Welcome!",
         description: `Signed in successfully as ${cred.label}`,
       });
-      navigate('/');
+      navigate(cred.dest);
     }
     setIsSubmitting(false);
   };
@@ -533,6 +562,35 @@ const Auth = () => {
         </CardHeader>
         
         <CardContent>
+          {user && (
+            <div className="mb-4 p-3 bg-primary/10 border border-primary/20 rounded-lg text-xs flex items-center justify-between gap-2">
+              <span className="text-foreground truncate">
+                Signed in as: <strong>{user.email || user.user_metadata?.full_name || 'Active User'}</strong>
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <Button
+                  size="sm"
+                  className="h-7 px-2.5 text-xs bg-primary text-primary-foreground hover:bg-primary/90"
+                  onClick={() => navigateToRoleDashboard(user.id, user.email)}
+                >
+                  Go to Dashboard →
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10"
+                  onClick={async () => {
+                    localStorage.removeItem('neon_auth_jwt');
+                    localStorage.removeItem('neon_auth_user');
+                    localStorage.removeItem('demo_user_session');
+                    window.location.reload();
+                  }}
+                >
+                  Sign Out
+                </Button>
+              </div>
+            </div>
+          )}
           <Tabs defaultValue="login" className="w-full">
             <TabsList className="grid w-full grid-cols-2 mb-6">
               <TabsTrigger value="login">Sign In</TabsTrigger>

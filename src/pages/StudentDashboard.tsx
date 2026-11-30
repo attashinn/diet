@@ -29,7 +29,7 @@ const StudentDashboard = () => {
   
   const studentTechnology = studentDetails?.technology || '85';
   const studentSemester = studentDetails?.semester || 1;
-  const studentId = studentDetails?.id || 'std-1';
+  const studentId = studentDetails?.id || null;
   
   const { subjects, loading: subjectsLoading } = useSubjects(studentSemester, studentTechnology);
   const { marks, loading: marksLoading, getTotalMarks, getAveragePercentage, getMarkBySubjectId } = useStudentMarks(studentId, studentSemester);
@@ -56,11 +56,11 @@ const StudentDashboard = () => {
     batch: studentDetails?.batch || "2025-26"
   };
 
-  const overallAttendance = getOverallAttendance() || 85;
-  const averagePercentage = getAveragePercentage() || 78;
+  const overallAttendance = getOverallAttendance() ?? 0;
+  const averagePercentage = getAveragePercentage() ?? 0;
   const totalDue = getTotalDue();
-  const totalPaid = getTotalPaid() || 24000;
-  const totalAmount = studentFees.reduce((s, sf) => s + sf.amount_due, 0) || 24000;
+  const totalPaid = getTotalPaid() ?? 0;
+  const totalAmount = studentFees.reduce((s, sf) => s + sf.amount_due, 0) || 0;
   const hasDue = totalDue > 0;
 
   // Check if any fee has missed deadline (Red Mark logic)
@@ -99,7 +99,7 @@ const StudentDashboard = () => {
 
   const getSubjectAttendance = (subjectId: string) => {
     const stat = attendanceStats.find(s => s.subjectId === subjectId);
-    return stat?.percentage || 90;
+    return stat?.percentage ?? null;
   };
 
   return (

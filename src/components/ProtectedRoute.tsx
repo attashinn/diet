@@ -7,12 +7,19 @@ interface ProtectedRouteProps {
   children: ReactNode;
   allowedRoles?: AppRole[];
   redirectTo?: string;
+  /**
+   * Portal-exclusive routes (e.g. /teacher, /student) where admin should NOT
+   * be redirected to their own dashboard — admin is not supposed to land there.
+   * Set this to true for portal home dashboards so admin is redirected to /admin.
+   */
+  portalExclusive?: boolean;
 }
 
 export const ProtectedRoute = ({
   children,
   allowedRoles,
-  redirectTo
+  redirectTo,
+  portalExclusive = false,
 }: ProtectedRouteProps) => {
   const { user, loading: authLoading } = useAuth();
   const { role, loading: roleLoading, isAdmin } = useUserRole(user?.id);
@@ -34,17 +41,22 @@ export const ProtectedRoute = ({
   }
 
   if (allowedRoles && allowedRoles.length > 0) {
-    // Admin always has access unless explicitly forbidden
     const hasRole = role && allowedRoles.includes(role);
-    if (!hasRole && !isAdmin) {
-      // Redirect to their respective dashboard
-      const defaultDest = role === 'student'
-        ? '/student'
-        : role === 'teacher'
-        ? '/teacher'
-        : role === 'accountant'
-        ? '/accounts'
-        : '/';
+
+    if (!hasRole) {
+      // Admin bypass: admin can access shared utility pages (not portal-exclusive dashboards)
+      if (isAdmin && !portalExclusive) {
+        // Allow admin through to shared academic pages
+        return <>{children}</>;
+      }
+
+      // Redirect to the user's correct home
+      const defaultDest =
+        role === 'student' ? '/student' :
+        role === 'teacher' ? '/teacher' :
+        role === 'accountant' ? '/accounts' :
+        role === 'admin' ? '/admin' :
+        '/';
       return <Navigate to={redirectTo || defaultDest} replace />;
     }
   }

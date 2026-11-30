@@ -104,32 +104,51 @@ const Index = () => {
   ];
 
   return (
-    <div className="min-h-screen bg-background relative overflow-hidden">
-      {/* Animated background */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden">
-        <div className="absolute -top-1/4 -right-1/4 w-[600px] h-[600px] rounded-full bg-primary/10 blur-[120px] animate-pulse" />
-        <div className="absolute -bottom-1/4 -left-1/4 w-[500px] h-[500px] rounded-full bg-accent/10 blur-[100px] animate-pulse" style={{ animationDelay: '1s' }} />
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[800px] rounded-full bg-gradient-to-br from-primary/5 to-accent/5 blur-[150px]" />
-        <div className="absolute inset-0 opacity-[0.03]" style={{
-          backgroundImage: 'linear-gradient(hsl(var(--foreground)) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--foreground)) 1px, transparent 1px)',
-          backgroundSize: '60px 60px'
-        }} />
-      </div>
+    <div className="min-h-screen bg-slate-50 relative overflow-hidden">
+      {/* Subtle grid background */}
+      <div className="absolute inset-0 pointer-events-none" style={{
+        backgroundImage: 'linear-gradient(hsl(215 20% 90%) 1px, transparent 1px), linear-gradient(90deg, hsl(215 20% 90%) 1px, transparent 1px)',
+        backgroundSize: '48px 48px'
+      }} />
 
       {/* Top Bar */}
       <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
-        {user && (
-          <div className="flex items-center gap-2 bg-card/80 backdrop-blur-sm rounded-full px-4 py-2 border border-border/50">
+        {user ? (
+          <div className="flex items-center gap-2 bg-card/90 backdrop-blur-sm rounded-full px-4 py-2 border border-border shadow-sm">
             <div className="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center">
               <User className="w-4 h-4 text-primary" />
             </div>
             <div className="text-sm">
-              <span className="text-foreground font-medium">Welcome, {userName}</span>
+              <span className="text-foreground font-medium">Logged in as {userName}</span>
             </div>
-            <Button variant="ghost" size="sm" onClick={handleLogout} className="ml-1 h-8 w-8 p-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => navigate('/auth')}
+              className="ml-2 text-xs h-7 px-2"
+            >
+              <LogIn className="w-3.5 h-3.5 mr-1" />
+              Switch
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleLogout}
+              className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
+              title="Sign Out"
+            >
               <LogOut className="w-4 h-4" />
             </Button>
           </div>
+        ) : (
+          <Button
+            onClick={() => navigate('/auth')}
+            size="sm"
+            className="rounded-full shadow-sm"
+          >
+            <LogIn className="w-4 h-4 mr-1.5" />
+            Sign In / Login
+          </Button>
         )}
         <ThemeToggle />
       </div>

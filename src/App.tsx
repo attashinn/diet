@@ -149,7 +149,7 @@ const App = () => (
               <Route
                 path="/teacher"
                 element={
-                  <ProtectedRoute allowedRoles={['teacher', 'admin']}>
+                  <ProtectedRoute allowedRoles={['teacher', 'admin']} portalExclusive>
                     <TeacherDashboard />
                   </ProtectedRoute>
                 }
@@ -223,7 +223,7 @@ const App = () => (
               <Route
                 path="/student"
                 element={
-                  <ProtectedRoute allowedRoles={['student', 'admin']}>
+                  <ProtectedRoute allowedRoles={['student', 'admin']} portalExclusive>
                     <StudentDashboard />
                   </ProtectedRoute>
                 }

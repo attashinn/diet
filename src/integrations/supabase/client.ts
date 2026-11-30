@@ -1,4 +1,4 @@
-// DIIT Academic Assessment & Management System - Neon Data API Client
+// DIET Academic Assessment & Management System - Neon Data API Client
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 

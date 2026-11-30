@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Users,
   UsersRound,
@@ -23,7 +23,12 @@ import {
   Bell,
   RotateCcw,
   ClipboardList,
-  X
+  X,
+  Eye,
+  ExternalLink,
+  ClipboardCheck,
+  Calendar,
+  Award
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
@@ -119,7 +124,21 @@ const AdminPanel = () => {
   const { technologies, loading: techLoading } = useTechnologies();
   const { subjects, loading: subjectsLoading, addSubject, updateSubject, deleteSubject, refetch: refetchSubjects } = useSubjects();
 
-  const [activeTab, setActiveTab] = useState('users');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabFromUrl = searchParams.get('tab');
+  const [activeTab, setActiveTab] = useState(tabFromUrl || 'users');
+
+  useEffect(() => {
+    if (tabFromUrl && tabFromUrl !== activeTab) {
+      setActiveTab(tabFromUrl);
+    }
+  }, [tabFromUrl]);
+
+  const handleTabChange = (newTab: string) => {
+    setActiveTab(newTab);
+    setSearchParams({ tab: newTab });
+  };
+
   const [searchQuery, setSearchQuery] = useState('');
   const [teacherSearch, setTeacherSearch] = useState('');
   const [studentSearch, setStudentSearch] = useState('');
@@ -213,6 +232,142 @@ const AdminPanel = () => {
   const [subjectFilterSemester, setSubjectFilterSemester] = useState<number | null>(null);
   const [subjectFilterTech, setSubjectFilterTech] = useState<string>('');
   const [subjectViewMode, setSubjectViewMode] = useState<'table' | 'grouped' | 'technology'>('table');
+
+  // User deletion state
+  const [userToDelete, setUserToDelete] = useState<{ id: string; email: string; name: string } | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
+
+  // Teacher Academic Workload & Portal Oversight state
+  const [workloadTeacher, setWorkloadTeacher] = useState<any | null>(null);
+  const [teacherAssignmentsList, setTeacherAssignmentsList] = useState<any[]>([]);
+  const [loadingAssignments, setLoadingAssignments] = useState(false);
+  const [assignTech, setAssignTech] = useState('85');
+  const [assignSemester, setAssignSemester] = useState(1);
+  const [assignSubjectId, setAssignSubjectId] = useState('');
+  const [isSubmittingAssignment, setIsSubmittingAssignment] = useState(false);
+
+  // Confirm delete user
+  const confirmDeleteUser = async () => {
+    if (!userToDelete) return;
+    if (userToDelete.id === user?.id) {
+      toast.error('You cannot delete your own admin account.');
+      setUserToDelete(null);
+      return;
+    }
+    setIsDeletingUser(true);
+    try {
+      // 1. Delete user role
+      await supabase.from('user_roles').delete().eq('user_id', userToDelete.id);
+
+      // 2. Find profile id
+      const targetProfile = allProfiles.find(p => p.user_id === userToDelete.id);
+      if (targetProfile) {
+        // Find teacher record
+        const { data: tData } = await supabase.from('teachers').select('id').eq('profile_id', targetProfile.id);
+        if (tData && tData.length > 0) {
+          for (const t of tData) {
+            await supabase.from('teacher_subject_assignments').delete().eq('teacher_id', t.id);
+          }
+        }
+        await supabase.from('teachers').delete().eq('profile_id', targetProfile.id);
+        await supabase.from('students').delete().eq('profile_id', targetProfile.id);
+        await supabase.from('profiles').delete().eq('id', targetProfile.id);
+      }
+
+      toast.success(`User ${userToDelete.email} deleted successfully`);
+      setUserToDelete(null);
+      setAllProfiles(prev => prev.filter(p => p.user_id !== userToDelete.id));
+      refetchRoles();
+      refetchTeachers();
+      refetchStudents();
+    } catch (err: any) {
+      console.error('Delete user error:', err);
+      toast.error(err.message || 'Failed to delete user');
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
+  // Open teacher academic workload and portals
+  const handleOpenTeacherWorkload = async (teacher: any) => {
+    setWorkloadTeacher(teacher);
+    setLoadingAssignments(true);
+    try {
+      const { data, error } = await supabase
+        .from('teacher_subject_assignments')
+        .select(`
+          id,
+          teacher_id,
+          subject_id,
+          technology_code,
+          semester,
+          batch,
+          is_active,
+          subject:subjects (
+            id,
+            code,
+            name,
+            name_bn,
+            credit_total,
+            subject_type
+          )
+        `)
+        .eq('teacher_id', teacher.id)
+        .eq('is_active', true);
+      if (!error && data) {
+        setTeacherAssignmentsList(data);
+      }
+    } catch (err) {
+      console.error('Failed to load assignments:', err);
+    } finally {
+      setLoadingAssignments(false);
+    }
+  };
+
+  // Assign subject to teacher
+  const handleAssignSubjectToTeacher = async () => {
+    if (!workloadTeacher || !assignSubjectId) {
+      toast.error('Please select a subject to assign');
+      return;
+    }
+    setIsSubmittingAssignment(true);
+    try {
+      const { error } = await supabase
+        .from('teacher_subject_assignments')
+        .insert([{
+          teacher_id: workloadTeacher.id,
+          subject_id: assignSubjectId,
+          technology_code: assignTech,
+          semester: assignSemester,
+          is_active: true
+        }]);
+      if (error) throw error;
+      toast.success('Subject assigned successfully!');
+      setAssignSubjectId('');
+      handleOpenTeacherWorkload(workloadTeacher);
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to assign subject');
+    } finally {
+      setIsSubmittingAssignment(false);
+    }
+  };
+
+  // Remove subject assignment
+  const handleRemoveAssignment = async (assignmentId: string) => {
+    try {
+      const { error } = await supabase
+        .from('teacher_subject_assignments')
+        .delete()
+        .eq('id', assignmentId);
+      if (error) throw error;
+      toast.success('Assignment removed');
+      if (workloadTeacher) {
+        handleOpenTeacherWorkload(workloadTeacher);
+      }
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to remove assignment');
+    }
+  };
 
   // Password is now sent via email only for security - no modal needed
 
@@ -967,57 +1122,60 @@ const AdminPanel = () => {
           {/* Stats */}
           <div className="grid grid-cols-2 md:grid-cols-6 gap-4 mb-8">
             <Card
-              className={`glass-card cursor-pointer transition-all hover:scale-105 ${roleFilter === 'all' ? 'ring-2 ring-primary' : ''}`}
-              onClick={() => { setRoleFilter('all'); setActiveTab('users'); }}
+              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-primary/50 ${roleFilter === 'all' && activeTab === 'users' ? 'ring-2 ring-primary' : ''}`}
+              onClick={() => { setRoleFilter('all'); handleTabChange('users'); }}
             >
               <CardContent className="pt-4 pb-4 text-center">
                 <p className="text-2xl font-bold text-primary">{stats.totalUsers}</p>
-                <p className="text-xs text-muted-foreground">Total Users</p>
+                <p className="text-xs text-muted-foreground font-medium">Total Users</p>
               </CardContent>
             </Card>
             <Card
-              className={`glass-card cursor-pointer transition-all hover:scale-105 ${roleFilter === 'admin' ? 'ring-2 ring-destructive' : ''}`}
-              onClick={() => { setRoleFilter('admin'); setActiveTab('users'); }}
+              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-destructive/50 ${roleFilter === 'admin' ? 'ring-2 ring-destructive' : ''}`}
+              onClick={() => { setRoleFilter('admin'); handleTabChange('users'); }}
             >
               <CardContent className="pt-4 pb-4 text-center">
                 <p className="text-2xl font-bold text-destructive">{stats.admins}</p>
-                <p className="text-xs text-muted-foreground">Admins</p>
+                <p className="text-xs text-muted-foreground font-medium">Admins</p>
               </CardContent>
             </Card>
             <Card
-              className={`glass-card cursor-pointer transition-all hover:scale-105 ${roleFilter === 'teacher' ? 'ring-2 ring-secondary' : ''}`}
-              onClick={() => { setRoleFilter('teacher'); setActiveTab('users'); }}
+              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-amber-400 ${activeTab === 'teachers' ? 'ring-2 ring-amber-500' : ''}`}
+              onClick={() => { handleTabChange('teachers'); }}
             >
               <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-secondary">{stats.teachers}</p>
-                <p className="text-xs text-muted-foreground">Teachers</p>
+                <p className="text-2xl font-bold text-amber-600">{stats.teachers}</p>
+                <p className="text-xs text-muted-foreground font-medium">Teachers</p>
               </CardContent>
             </Card>
             <Card
-              className={`glass-card cursor-pointer transition-all hover:scale-105 ${roleFilter === 'student' ? 'ring-2 ring-success' : ''}`}
-              onClick={() => { setRoleFilter('student'); setActiveTab('users'); }}
+              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-emerald-400 ${activeTab === 'students' ? 'ring-2 ring-emerald-500' : ''}`}
+              onClick={() => { handleTabChange('students'); }}
             >
               <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-success">{stats.students}</p>
-                <p className="text-xs text-muted-foreground">Students</p>
+                <p className="text-2xl font-bold text-emerald-600">{stats.students}</p>
+                <p className="text-xs text-muted-foreground font-medium">Students</p>
               </CardContent>
             </Card>
-            <Card className="glass-card">
+            <Card className="bg-white border-slate-200 shadow-sm">
               <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-warning">{stats.technologies}</p>
-                <p className="text-xs text-muted-foreground">Technologies</p>
+                <p className="text-2xl font-bold text-indigo-600">{stats.technologies}</p>
+                <p className="text-xs text-muted-foreground font-medium">Technologies</p>
               </CardContent>
             </Card>
-            <Card className="glass-card">
+            <Card 
+              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-blue-400 ${activeTab === 'subjects' ? 'ring-2 ring-blue-500' : ''}`}
+              onClick={() => handleTabChange('subjects')}
+            >
               <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-accent-foreground">{stats.subjects}</p>
-                <p className="text-xs text-muted-foreground">Subjects</p>
+                <p className="text-2xl font-bold text-slate-800">{stats.subjects}</p>
+                <p className="text-xs text-muted-foreground font-medium">Subjects</p>
               </CardContent>
             </Card>
           </div>
 
           {/* Tabs */}
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+          <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
              <TabsList className="grid w-full grid-cols-4 lg:grid-cols-9 lg:w-auto lg:inline-grid">
               <TabsTrigger value="users" className="gap-2">
                 <Users className="w-4 h-4" />
@@ -1088,26 +1246,6 @@ const AdminPanel = () => {
                           <SelectItem value="accountant">Accountant</SelectItem>
                         </SelectContent>
                       </Select>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={async () => {
-                          if (!confirm('⚠️ Are you sure? This will delete all users except your own account. This action cannot be undone!')) return;
-                          try {
-                            const { data, error } = await supabase.functions.invoke('delete-all-users', {
-                              body: { exclude_user_id: user?.id }
-                            });
-                            if (error) throw error;
-                            toast.success(data.message);
-                            window.location.reload();
-                          } catch (err: any) {
-                            toast.error(err.message || 'An error occurred');
-                          }
-                        }}
-                      >
-                        <Trash2 className="w-4 h-4 mr-1" />
-                        Purge All
-                      </Button>
                     </div>
                   </div>
                 </CardHeader>
@@ -1150,17 +1288,32 @@ const AdminPanel = () => {
                                   <span className="text-muted-foreground text-sm">Not Assigned</span>
                                 )}
                               </TableCell>
-                              <TableCell className="text-right">
+                              <TableCell className="text-right space-x-1">
                                 <Button
-                                  variant="ghost"
+                                  variant="outline"
                                   size="sm"
+                                  className="h-8 text-xs border-slate-200 hover:bg-slate-50"
                                   onClick={() => {
                                     setSelectedUserId(userProfile.user_id);
                                     setIsAssignDialogOpen(true);
                                   }}
                                 >
-                                  <Shield className="w-4 h-4 mr-1" />
+                                  <Shield className="w-3.5 h-3.5 mr-1 text-primary" />
                                   Assign Role
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
+                                  disabled={userProfile.user_id === user?.id}
+                                  title={userProfile.user_id === user?.id ? "Cannot delete own admin account" : "Delete User Account"}
+                                  onClick={() => setUserToDelete({
+                                    id: userProfile.user_id,
+                                    email: userProfile.email,
+                                    name: userProfile.full_name
+                                  })}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </Button>
                               </TableCell>
                             </TableRow>
@@ -1486,34 +1639,46 @@ const AdminPanel = () => {
                             </TableCell>
                             <TableCell>{teacher.designation || 'N/A'}</TableCell>
                             <TableCell>{teacher.department || 'N/A'}</TableCell>
-<TableCell className="text-right space-x-1">
+                            <TableCell className="text-right space-x-1">
+                              <Button 
+                                variant="outline" 
+                                size="sm" 
+                                className="h-8 text-xs border-primary/20 text-primary hover:bg-primary/10"
+                                title="View Teacher Workload & Subject Assignments"
+                                onClick={() => handleOpenTeacherWorkload(teacher)}
+                              >
+                                <Eye className="w-3 h-3 mr-1" />
+                                Workload
+                              </Button>
                               {teacher.profile?.email && (
                                 <Button 
                                   variant="ghost" 
                                   size="sm"
+                                  className="h-8 w-8 p-0"
                                   title="Send Password Reset Email"
                                   onClick={() => handleSendPasswordReset(
                                     teacher.profile?.email || '', 
                                     teacher.profile?.full_name || 'Teacher'
                                   )}
                                 >
-                                  <KeyRound className="w-4 h-4 text-warning" />
+                                  <KeyRound className="w-3.5 h-3.5 text-warning" />
                                 </Button>
                               )}
                               <Button 
                                 variant="ghost" 
-                                size="sm"
+                                size="sm" 
+                                className="h-8 w-8 p-0"
                                 onClick={() => handleEditTeacher(teacher)}
                               >
-                                <Edit2 className="w-4 h-4" />
+                                <Edit2 className="w-3.5 h-3.5" />
                               </Button>
                               <Button 
                                 variant="ghost" 
                                 size="sm" 
-                                className="text-destructive hover:text-destructive"
+                                className="h-8 w-8 p-0 text-destructive hover:text-destructive hover:bg-destructive/10"
                                 onClick={() => handleDeleteTeacher(teacher.id, teacher.profile?.id || null)}
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -2418,6 +2583,184 @@ const AdminPanel = () => {
           </Tabs>
 
           {/* Password is now sent via email only for security */}
+
+          {/* ---- Delete User Confirmation Dialog ---- */}
+          <Dialog open={!!userToDelete} onOpenChange={(open) => !open && setUserToDelete(null)}>
+            <DialogContent className="max-w-sm">
+              <DialogHeader>
+                <DialogTitle className="text-destructive flex items-center gap-2">
+                  <AlertTriangle className="w-5 h-5" />
+                  Delete User Account
+                </DialogTitle>
+              </DialogHeader>
+              <div className="py-3 space-y-2 text-sm text-slate-700">
+                <p>You are about to permanently delete:</p>
+                <div className="bg-slate-50 border border-slate-200 rounded px-3 py-2">
+                  <p className="font-semibold">{userToDelete?.name}</p>
+                  <p className="text-slate-500 text-xs">{userToDelete?.email}</p>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  This will remove the user's profile, role, and associated teacher/student records. Auth account must be deleted separately from the Neon Auth dashboard.
+                </p>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" size="sm" onClick={() => setUserToDelete(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={isDeletingUser}
+                  onClick={confirmDeleteUser}
+                >
+                  {isDeletingUser ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : <Trash2 className="w-4 h-4 mr-1" />}
+                  Confirm Delete
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* ---- Teacher Workload & Academic Portal Dialog ---- */}
+          <Dialog open={!!workloadTeacher} onOpenChange={(open) => { if (!open) { setWorkloadTeacher(null); setTeacherAssignmentsList([]); setAssignSubjectId(''); } }}>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2 text-primary">
+                  <GraduationCap className="w-5 h-5" />
+                  {workloadTeacher?.profile?.full_name || 'Teacher'} — Workload & Assignments
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 py-2">
+                {/* Teacher meta */}
+                <div className="flex flex-wrap gap-3 text-sm">
+                  <span className="bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-slate-600">
+                    {workloadTeacher?.employee_id || 'No ID'}
+                  </span>
+                  <span className="bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-slate-600">
+                    {workloadTeacher?.designation || 'No Designation'}
+                  </span>
+                  <span className="bg-slate-100 border border-slate-200 rounded px-2 py-0.5 text-slate-600">
+                    {workloadTeacher?.department || 'No Department'}
+                  </span>
+                </div>
+
+                {/* Quick Links */}
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" className="text-xs border-slate-200" onClick={() => { navigate('/attendance'); setWorkloadTeacher(null); }}>
+                    <ClipboardCheck className="w-3.5 h-3.5 mr-1 text-primary" /> Class Attendance
+                  </Button>
+                  <Button size="sm" variant="outline" className="text-xs border-slate-200" onClick={() => { navigate('/assessment-marks'); setWorkloadTeacher(null); }}>
+                    <Award className="w-3.5 h-3.5 mr-1 text-amber-500" /> Assessment Marks
+                  </Button>
+                  <Button size="sm" variant="outline" className="text-xs border-slate-200" onClick={() => { navigate('/result-sheet'); setWorkloadTeacher(null); }}>
+                    <FileText className="w-3.5 h-3.5 mr-1 text-emerald-600" /> Result Sheet
+                  </Button>
+                </div>
+
+                {/* Assigned Subjects */}
+                <div>
+                  <h4 className="text-sm font-semibold text-slate-800 mb-2 flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-primary" />
+                    Active Subject Assignments ({teacherAssignmentsList.length})
+                  </h4>
+                  {loadingAssignments ? (
+                    <div className="flex justify-center py-6"><Loader2 className="w-5 h-5 animate-spin text-primary" /></div>
+                  ) : teacherAssignmentsList.length === 0 ? (
+                    <p className="text-slate-500 text-sm py-3 text-center bg-slate-50 border border-dashed border-slate-200 rounded">No subjects assigned yet</p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Subject</TableHead>
+                          <TableHead>Code</TableHead>
+                          <TableHead>Tech</TableHead>
+                          <TableHead>Sem</TableHead>
+                          <TableHead className="text-right">Remove</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {teacherAssignmentsList.map(a => (
+                          <TableRow key={a.id}>
+                            <TableCell className="text-sm font-medium">{(a.subject as any)?.name || 'Unknown'}</TableCell>
+                            <TableCell><Badge variant="outline">{(a.subject as any)?.code || '—'}</Badge></TableCell>
+                            <TableCell>{a.technology_code}</TableCell>
+                            <TableCell>Sem {a.semester}</TableCell>
+                            <TableCell className="text-right">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 w-7 p-0 text-destructive hover:bg-destructive/10"
+                                onClick={() => handleRemoveAssignment(a.id)}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </div>
+
+                {/* Assign New Subject */}
+                <div className="border-t border-slate-200 pt-3">
+                  <h4 className="text-sm font-semibold text-slate-800 mb-2">Assign New Subject</h4>
+                  <div className="flex flex-wrap gap-2 items-end">
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground font-medium">Technology</label>
+                      <Select value={assignTech} onValueChange={setAssignTech}>
+                        <SelectTrigger className="w-32 h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {technologies.map(t => (
+                            <SelectItem key={t.id} value={t.code}>{t.code} – {t.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground font-medium">Semester</label>
+                      <Select value={String(assignSemester)} onValueChange={v => setAssignSemester(Number(v))}>
+                        <SelectTrigger className="w-24 h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {[1,2,3,4,5,6,7,8].map(s => (
+                            <SelectItem key={s} value={String(s)}>Sem {s}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1 flex-1 min-w-[180px]">
+                      <label className="text-xs text-muted-foreground font-medium">Subject</label>
+                      <Select value={assignSubjectId} onValueChange={setAssignSubjectId}>
+                        <SelectTrigger className="h-8 text-xs">
+                          <SelectValue placeholder="Select subject…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {subjects
+                            .filter(s => s.is_active)
+                            .map(s => (
+                              <SelectItem key={s.id} value={s.id}>{s.code} – {s.name}</SelectItem>
+                            ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-8 text-xs"
+                      disabled={!assignSubjectId || isSubmittingAssignment}
+                      onClick={handleAssignSubjectToTeacher}
+                    >
+                      {isSubmittingAssignment ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <Plus className="w-3.5 h-3.5 mr-1" />}
+                      Assign
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+
         </main>
       </div>
     </div>
