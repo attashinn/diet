@@ -22,27 +22,34 @@ export const useUserRole = (userId?: string) => {
       return;
     }
 
-    if (userId.startsWith('demo-')) {
-      if (userId.includes('student')) setRole('student');
-      else if (userId.includes('teacher')) setRole('teacher');
-      else if (userId.includes('accountant') || userId.includes('account')) setRole('accountant');
-      else setRole('admin');
-      setLoading(false);
-      return;
-    }
-
     try {
       setLoading(true);
       
-      // Use the security definer function to get user role
+      // Use security definer function to get verified user role from database
       const { data, error: fetchError } = await supabase
         .rpc('get_user_role', { _user_id: userId });
 
       if (fetchError) throw fetchError;
-      setRole(data as AppRole);
+      if (data) {
+        setRole(data as AppRole);
+        return;
+      }
+      
+      // Fallback: check profile role if no user_roles entry
+      const { data: profileData } = await supabase
+        .from('profiles')
+        .select('role')
+        .eq('user_id', userId)
+        .single();
+      
+      if (profileData?.role) {
+        setRole(profileData.role as AppRole);
+      } else {
+        setRole(null);
+      }
     } catch (err: any) {
       setError(err.message);
-      // Fallback: check profile role if no user_roles entry
+      // Fallback to profiles table on RPC exception
       try {
         const { data: profileData } = await supabase
           .from('profiles')
@@ -52,6 +59,8 @@ export const useUserRole = (userId?: string) => {
         
         if (profileData?.role) {
           setRole(profileData.role as AppRole);
+        } else {
+          setRole(null);
         }
       } catch {
         setRole(null);
@@ -93,23 +102,20 @@ export const useAllUserRoles = () => {
       
       const { data, error: fetchError } = await supabase
         .from('user_roles')
-        .select(`
-          *
-        `)
+        .select('*')
         .order('created_at', { ascending: false });
 
       if (fetchError) throw fetchError;
       
-      // Fetch profile info for each user
-      const rolesWithProfiles = await Promise.all((data || []).map(async (role) => {
+      const rolesWithProfiles = await Promise.all((data || []).map(async (r) => {
         const { data: profileData } = await supabase
           .from('profiles')
           .select('full_name, email')
-          .eq('user_id', role.user_id)
+          .eq('user_id', r.user_id)
           .single();
         
         return {
-          ...role,
+          ...r,
           profile: profileData || undefined
         };
       }));

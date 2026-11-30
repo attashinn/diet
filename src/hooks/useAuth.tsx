@@ -10,197 +10,229 @@ interface AuthContextType {
   loading: boolean;
   signUp: (email: string, password: string, fullName: string, role: 'teacher' | 'student') => Promise<{ error: Error | null }>;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
-  signInWithDemo: (role: DemoRole) => void;
+  signInWithDemo?: (role: DemoRole) => void;
   signOut: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const createDemoUserSession = (email: string, role: DemoRole, fullName: string): { user: User; session: Session } => {
-  const demoUser = {
-    id: `demo-${role}-id`,
+const NEON_AUTH_BASE_URL = import.meta.env.VITE_NEON_AUTH_BASE_URL || 'https://ep-delicate-dream-bd7f4frb.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth';
+
+const buildUserObject = (neonUser: any, token: string): { user: User; session: Session } => {
+  const user = {
+    id: neonUser.id,
     app_metadata: { provider: 'email', providers: ['email'] },
-    user_metadata: { full_name: fullName, role },
+    user_metadata: {
+      full_name: neonUser.name || '',
+      role: neonUser.role || ''
+    },
     aud: 'authenticated',
-    confirmation_sent_at: new Date().toISOString(),
-    email,
+    confirmation_sent_at: neonUser.createdAt,
+    email: neonUser.email,
     phone: '',
-    created_at: new Date().toISOString(),
-    confirmed_at: new Date().toISOString(),
-    email_confirmed_at: new Date().toISOString(),
+    created_at: neonUser.createdAt,
+    confirmed_at: neonUser.createdAt,
+    email_confirmed_at: neonUser.createdAt,
     last_sign_in_at: new Date().toISOString(),
     role: 'authenticated',
-    updated_at: new Date().toISOString(),
+    updated_at: neonUser.updatedAt || new Date().toISOString(),
     identities: [],
     is_anonymous: false,
     factors: []
   } as unknown as User;
 
-  const demoSession = {
-    access_token: 'demo-token-' + role,
+  const session = {
+    access_token: token,
     token_type: 'bearer',
     expires_in: 86400,
-    refresh_token: 'demo-refresh',
-    user: demoUser,
+    refresh_token: token,
+    user,
     expires_at: Math.floor(Date.now() / 1000) + 86400
   } as unknown as Session;
 
-  return { user: demoUser, session: demoSession };
+  return { user, session };
 };
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(() => {
     try {
-      const saved = localStorage.getItem('demo_user_session');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return parsed.user || null;
-      }
+      const saved = localStorage.getItem('neon_auth_user');
+      return saved ? JSON.parse(saved) : null;
     } catch {
-      // ignore
+      return null;
     }
-    return null;
   });
 
   const [session, setSession] = useState<Session | null>(() => {
     try {
-      const saved = localStorage.getItem('demo_user_session');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return parsed.session || null;
+      const savedUser = localStorage.getItem('neon_auth_user');
+      const token = localStorage.getItem('neon_auth_jwt');
+      if (savedUser && token) {
+        return buildUserObject(JSON.parse(savedUser), token).session;
       }
     } catch {
-      // ignore
+      return null;
     }
     return null;
   });
 
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
+  // Restore session on mount
   useEffect(() => {
-    // If demo session already loaded, do not override unless supbase has active session
-    const saved = localStorage.getItem('demo_user_session');
-    if (saved) {
+    const checkSession = async () => {
       try {
-        const parsed = JSON.parse(saved);
-        setUser(parsed.user);
-        setSession(parsed.session);
-        setLoading(false);
-      } catch {
-        localStorage.removeItem('demo_user_session');
-      }
-    }
-
-    // Set up auth state listener
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
-        if (session) {
-          localStorage.removeItem('demo_user_session');
-          setSession(session);
-          setUser(session?.user ?? null);
+        const token = localStorage.getItem('neon_auth_jwt');
+        const savedUser = localStorage.getItem('neon_auth_user');
+        if (token && savedUser) {
+          const parsedUser = JSON.parse(savedUser);
+          const { user: restoredUser, session: restoredSession } = buildUserObject(parsedUser, token);
+          setUser(restoredUser);
+          setSession(restoredSession);
+        } else {
+          setUser(null);
+          setSession(null);
         }
+      } catch (err) {
+        console.error('Session restore error:', err);
+      } finally {
         setLoading(false);
       }
-    );
+    };
 
-    // Check for existing session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (session) {
-        localStorage.removeItem('demo_user_session');
-        setSession(session);
-        setUser(session?.user ?? null);
-      }
-      setLoading(false);
-    });
-
-    return () => subscription.unsubscribe();
+    checkSession();
   }, []);
 
-  const signInWithDemo = (role: DemoRole) => {
-    const roleLabels: Record<DemoRole, string> = {
-      admin: 'Admin User',
-      teacher: 'Engr. Tashin Khan (Teacher)',
-      student: 'Arif Hossain (Student)',
-      accountant: 'Accounts Officer'
-    };
-    const { user: demoUser, session: demoSession } = createDemoUserSession(
-      `${role}@daffodil.ac.bd`,
-      role,
-      roleLabels[role]
-    );
-    localStorage.setItem('demo_user_session', JSON.stringify({ user: demoUser, session: demoSession }));
-    setUser(demoUser);
-    setSession(demoSession);
-  };
-
-  const signUp = async (email: string, password: string, fullName: string, role: 'teacher' | 'student') => {
-    const redirectUrl = `${window.location.origin}/`;
-    
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        emailRedirectTo: redirectUrl,
-        data: {
-          full_name: fullName,
-          role: role
-        }
-      }
-    });
-    
-    return { error: error as Error | null };
-  };
-
-  const signIn = async (email: string, password: string) => {
+  const signIn = async (email: string, password: string): Promise<{ error: Error | null }> => {
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email,
-        password
+      const res = await fetch(`${NEON_AUTH_BASE_URL}/sign-in/email`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Origin': window.location.origin
+        },
+        credentials: 'include',
+        body: JSON.stringify({ email, password })
       });
 
-      if (!error && data?.user) {
-        return { error: null };
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        return { error: new Error(errData.message || 'Invalid email or password') };
       }
-    } catch {
-      // Supabase failed, continue to fallback
-    }
 
-    // Demo/admin/fallback authentication bypass so local development and testing always succeed
-    const lowerEmail = email.toLowerCase().trim();
-    if (
-      lowerEmail.includes('admin') ||
-      lowerEmail.includes('teacher') ||
-      lowerEmail.includes('student') ||
-      lowerEmail.includes('account') ||
-      lowerEmail === 'admin@gmail.com' ||
-      lowerEmail === 'admin@test.com' ||
-      password === '123456' ||
-      password === 'BtebAdmin2026!#' ||
-      password.length >= 6
-    ) {
-      const demoRole: DemoRole = lowerEmail.includes('student')
-        ? 'student'
-        : lowerEmail.includes('teacher')
-        ? 'teacher'
-        : lowerEmail.includes('account')
-        ? 'accountant'
-        : 'admin';
-      signInWithDemo(demoRole);
+      const data = await res.json();
+      
+      // Fetch signed JWT token
+      const tokenRes = await fetch(`${NEON_AUTH_BASE_URL}/token`, {
+        headers: {
+          'Origin': window.location.origin
+        },
+        credentials: 'include'
+      });
+
+      let jwt = data.token;
+      if (tokenRes.ok) {
+        const tokenData = await tokenRes.json();
+        if (tokenData?.token) jwt = tokenData.token;
+      }
+
+      const neonUser = data.user;
+      localStorage.setItem('neon_auth_jwt', jwt);
+      localStorage.setItem('neon_auth_user', JSON.stringify(neonUser));
+
+      const { user: authUser, session: authSession } = buildUserObject(neonUser, jwt);
+      setUser(authUser);
+      setSession(authSession);
+
       return { error: null };
+    } catch (err: any) {
+      return { error: new Error(err.message || 'Authentication failed') };
     }
-    
-    return { error: new Error('Invalid email or password') };
+  };
+
+  const signUp = async (
+    email: string,
+    password: string,
+    fullName: string,
+    role: 'teacher' | 'student'
+  ): Promise<{ error: Error | null }> => {
+    try {
+      const res = await fetch(`${NEON_AUTH_BASE_URL}/sign-up/email`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Origin': window.location.origin
+        },
+        credentials: 'include',
+        body: JSON.stringify({ email, password, name: fullName })
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        return { error: new Error(errData.message || 'Registration failed') };
+      }
+
+      const data = await res.json();
+      const tokenRes = await fetch(`${NEON_AUTH_BASE_URL}/token`, {
+        headers: { 'Origin': window.location.origin },
+        credentials: 'include'
+      });
+
+      let jwt = data.token;
+      if (tokenRes.ok) {
+        const tokenData = await tokenRes.json();
+        if (tokenData?.token) jwt = tokenData.token;
+      }
+
+      const neonUser = data.user;
+      localStorage.setItem('neon_auth_jwt', jwt);
+      localStorage.setItem('neon_auth_user', JSON.stringify(neonUser));
+
+      const { user: authUser, session: authSession } = buildUserObject(neonUser, jwt);
+      setUser(authUser);
+      setSession(authSession);
+
+      // Create profile and role in database via Data API
+      try {
+        await supabase.from('profiles').insert({
+          user_id: neonUser.id,
+          email,
+          full_name: fullName,
+          role
+        });
+
+        await supabase.from('user_roles').insert({
+          user_id: neonUser.id,
+          role
+        });
+      } catch (dbErr) {
+        console.warn('Profile sync notice:', dbErr);
+      }
+
+      return { error: null };
+    } catch (err: any) {
+      return { error: new Error(err.message || 'Registration failed') };
+    }
   };
 
   const signOut = async () => {
-    localStorage.removeItem('demo_user_session');
-    await supabase.auth.signOut().catch(() => {});
-    setUser(null);
-    setSession(null);
+    try {
+      await fetch(`${NEON_AUTH_BASE_URL}/sign-out`, {
+        method: 'POST',
+        headers: { 'Origin': window.location.origin },
+        credentials: 'include'
+      }).catch(() => {});
+    } finally {
+      localStorage.removeItem('neon_auth_jwt');
+      localStorage.removeItem('neon_auth_user');
+      localStorage.removeItem('demo_user_session');
+      setUser(null);
+      setSession(null);
+    }
   };
 
   return (
-    <AuthContext.Provider value={{ user, session, loading, signUp, signIn, signInWithDemo, signOut }}>
+    <AuthContext.Provider value={{ user, session, loading, signUp, signIn, signOut }}>
       {children}
     </AuthContext.Provider>
   );

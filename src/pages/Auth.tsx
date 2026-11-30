@@ -278,19 +278,30 @@ const Auth = () => {
     }
   };
 
-  const handleDemoLogin = (role: DemoRole) => {
-    signInWithDemo(role);
-    const roleLabels: Record<DemoRole, string> = {
-      admin: 'Administrator',
-      teacher: 'Teacher',
-      student: 'Student',
-      accountant: 'Accountant'
+  const handleDemoLogin = async (role: DemoRole) => {
+    setIsSubmitting(true);
+    const credentials: Record<DemoRole, { email: string; pass: string; label: string }> = {
+      admin: { email: 'admin@daffodil.ac.bd', pass: 'DietAdmin2026!#', label: 'Administrator' },
+      teacher: { email: 'teacher@daffodil.ac.bd', pass: 'DietTeacher2026!#', label: 'Teacher' },
+      student: { email: 'student1@daffodil.ac.bd', pass: 'DietStudent2026!#', label: 'Student' },
+      accountant: { email: 'accounts@daffodil.ac.bd', pass: 'DietAccounts2026!#', label: 'Accountant' }
     };
-    toast({
-      title: "Welcome!",
-      description: `Signed in successfully as ${roleLabels[role]}`,
-    });
-    navigate('/');
+    const cred = credentials[role];
+    const { error } = await signIn(cred.email, cred.pass);
+    if (error) {
+      toast({
+        title: "Sign In Failed",
+        description: error.message,
+        variant: "destructive"
+      });
+    } else {
+      toast({
+        title: "Welcome!",
+        description: `Signed in successfully as ${cred.label}`,
+      });
+      navigate('/');
+    }
+    setIsSubmitting(false);
   };
 
   if (loading) {
