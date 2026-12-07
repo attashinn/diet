@@ -1,4 +1,4 @@
-# Student Progress Hub
+# DIET Academic OS — Daffodil Institute of Engineering & Technology
 
 অ্যাপটির মূল বৈশিষ্ট্য ও লজিক (প্রদত্ত উপাত্ত অনুযায়ী):
 ১. ইউজার রোল: শিক্ষক (ডেটা ইনপুট দেবেন) এবং শিক্ষার্থী (শুধুমাত্র নিজের আপডেট দেখবেন)। ২. অ্যাসেসমেন্ট কাঠামো:
@@ -81,25 +81,17 @@ POST /teacher/marks: Submit assessment marks.
 
 এই প্রোম্পটটি ব্যবহার করে আপনি একটি অত্যন্ত কার্যকর এবং নির্ভুল 'অ্যাসেসমেন্ট অ্যাপ' তৈরি করতে পারবেন যা সরাসরি বিটিইবি (BTEB) এর নিয়ম অনুসরণ করবে।
 
-This project was built with [Lovable](https://lovable.dev).
+## DIET Academic Assessment & Management System
 
-**Live app**: https://bteb-buddy.lovable.app
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/81f418c0-f661-482d-9e64-a70c97c52e27).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
+**Repository**: https://github.com/attashinn/diet
 
 ## Development
 
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+Prefer working locally? You need Node.js and npm.
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
+git clone https://github.com/attashinn/diet.git
+cd diet
+npm install
 npm run dev
 ```

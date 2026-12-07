@@ -4,8 +4,7 @@ const RESEND_API_KEY = Deno.env.get("RESEND_API_KEY");
 
 // Allowed origins for CORS
 const ALLOWED_ORIGINS = [
-  'https://bteb-buddy.lovable.app',
-  'https://id-preview--81f418c0-f661-482d-9e64-a70c97c52e27.lovable.app',
+  'https://portal.diet.ac',
   'http://localhost:5173',
   'http://localhost:4173',
   'http://localhost:8080'
@@ -57,7 +56,7 @@ const handler = async (req: Request): Promise<Response> => {
     }
 
     const roleLabel = role === "teacher" ? "শিক্ষক" : "শিক্ষার্থী";
-    const loginUrl = `${req.headers.get("origin") || "https://bteb-buddy.lovable.app"}/auth`;
+    const loginUrl = `${req.headers.get("origin") || "http://localhost:8080"}/auth`;
 
     // Use password reset link instead of plaintext password
     const actionSection = resetLink

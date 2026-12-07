@@ -194,7 +194,7 @@ Deno.serve(async (req) => {
       console.log('Auth user created:', newUserId);
     }
 
-    const loginUrl = req.headers.get('origin') || 'https://bteb-buddy.lovable.app';
+    const loginUrl = req.headers.get('origin') || 'http://localhost:8080';
     const { data: resetLinkData } = await supabaseAdmin.auth.admin.generateLink({
       type: 'recovery', email: body.email,
       options: { redirectTo: `${loginUrl}/auth` }
