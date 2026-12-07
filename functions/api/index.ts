@@ -803,7 +803,7 @@ export default {
           subject: "Your DIET Academic Portal Account",
           html: `<p>Hello ${body.fullName},</p><p>Your <strong>${body.role || "portal"}</strong> account has been created.</p>${
             body.tempPassword ? `<p>Temporary password: <code>${body.tempPassword}</code></p>` : ""
-          }<p>Sign in at <a href="${body.loginUrl || "http://localhost:8080/auth"}">${body.loginUrl || "DIET Portal"}</a>.</p>`,
+          }<p>Sign in at <a href="${body.loginUrl || "https://diet-sandy.vercel.app/auth"}">${body.loginUrl || "DIET Portal"}</a>.</p>`,
         }),
       });
       if (!res.ok) {
