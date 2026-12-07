@@ -2,7 +2,9 @@
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
 
-const NEON_DATA_API_URL = import.meta.env.VITE_NEON_DATA_API_URL || '';
+const NEON_DATA_API_URL =
+  import.meta.env.VITE_NEON_DATA_API_URL ||
+  'https://ep-delicate-dream-bd7f4frb.apirest.c-8.us-east-2.aws.neon.tech/neondb/rest/v1';
 const NEON_BASE_URL = NEON_DATA_API_URL
   ? NEON_DATA_API_URL.replace(/\/rest\/v1\/?$/, '')
   : (import.meta.env.VITE_SUPABASE_URL || '');

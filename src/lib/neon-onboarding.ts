@@ -1,7 +1,9 @@
 import { supabase } from '@/integrations/supabase/client';
 import { normalizeTechnologyCode } from '@/hooks/useSubjects';
 
-const NEON_AUTH_BASE_URL = import.meta.env.VITE_NEON_AUTH_BASE_URL || '';
+const NEON_AUTH_BASE_URL =
+  import.meta.env.VITE_NEON_AUTH_BASE_URL ||
+  'https://ep-delicate-dream-bd7f4frb.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth';
 
 export interface OnboardUserPayload {
   email: string;
