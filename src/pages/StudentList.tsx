@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import ExcelJS from 'exceljs';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
+import { useUserRole } from '@/hooks/useUserRole';
 import { useStudents, Student } from '@/hooks/useStudents';
+import { useTeacherAssignments } from '@/hooks/useTeacherAssignments';
 import { useTechnologies } from '@/hooks/useTechnologies';
 import { useScholarships } from '@/hooks/useScholarships';
+import { resolveDepartmentCode } from '@/lib/hod-portal-utils';
 import { supabase } from '@/integrations/supabase/client';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import TechnologySelector from '@/components/TechnologySelector';
 import SemesterSelector from '@/components/SemesterSelector';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -75,12 +78,37 @@ const semesters = [
 const StudentList = () => {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
-  const { profile, loading: profileLoading } = useProfile();
+  const { profile, teacherDetails, loading: profileLoading } = useProfile();
+  const { role, isAdmin, loading: roleLoading } = useUserRole(user?.id);
+  const isHod = role === 'hod';
   const { technologies } = useTechnologies();
   const { calculateWaiver, getScholarshipName } = useScholarships();
 
+  const hodTechCode = useMemo(
+    () =>
+      isHod
+        ? resolveDepartmentCode(teacherDetails?.department_code, teacherDetails?.department, technologies)
+        : '',
+    [isHod, teacherDetails?.department_code, teacherDetails?.department, technologies],
+  );
+
+  const {
+    assignments,
+    loading: assignmentsLoading,
+  } = useTeacherAssignments(undefined, undefined, {
+    teacherId: teacherDetails?.id,
+    enabled: !isAdmin && !isHod && Boolean(teacherDetails?.id),
+  });
+
   const [selectedTechnology, setSelectedTechnology] = useState('');
+
+  useEffect(() => {
+    if (isHod && hodTechCode) {
+      setSelectedTechnology(hodTechCode);
+    }
+  }, [isHod, hodTechCode]);
   const [selectedSemester, setSelectedSemester] = useState<number | undefined>(undefined);
+  const [enrolledStudentIds, setEnrolledStudentIds] = useState<Set<string> | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [gpaSort, setGpaSort] = useState<'none' | 'asc' | 'desc'>('none');
   const [gpaFilterMin, setGpaFilterMin] = useState('');
@@ -119,17 +147,66 @@ const StudentList = () => {
 
   const technologyCode = getTechnologyCode(selectedTechnology);
 
+  const allocatedTechCodes = useMemo(
+    () => Array.from(new Set(assignments.map((a) => a.technology_code))),
+    [assignments],
+  );
+
+  const allocatedSemesters = useMemo(() => {
+    const matching = technologyCode
+      ? assignments.filter((a) => a.technology_code === technologyCode)
+      : assignments;
+    return Array.from(new Set(matching.map((a) => a.semester))).sort((a, b) => a - b);
+  }, [assignments, technologyCode]);
+
   const { students, loading: studentsLoading, refetch } = useStudents(
     technologyCode || undefined, 
     selectedSemester
   );
+
+  useEffect(() => {
+    let active = true;
+    const loadTermEnrollments = async () => {
+      if (isAdmin || isHod) {
+        if (active) setEnrolledStudentIds(null);
+        return;
+      }
+      if (!teacherDetails?.id || assignments.length === 0) {
+        if (active) setEnrolledStudentIds(new Set());
+        return;
+      }
+      const { data } = await supabase
+        .from('student_term_enrollments')
+        .select('student_id, technology_code, semester, batch_id, section_id')
+        .eq('status', 'active');
+      if (!active) return;
+      const matchingIds = new Set(
+        (data || [])
+          .filter((enr) =>
+            assignments.some(
+              (a) =>
+                a.technology_code === enr.technology_code &&
+                a.semester === enr.semester &&
+                (!a.batch_id || a.batch_id === enr.batch_id) &&
+                (!a.section_id || a.section_id === enr.section_id),
+            ),
+          )
+          .map((enr) => enr.student_id),
+      );
+      setEnrolledStudentIds(matchingIds);
+    };
+    loadTermEnrollments();
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, isHod, teacherDetails?.id, assignments]);
 
   if (!user) {
     navigate('/auth');
     return null;
   }
 
-  if (profileLoading) {
+  if (profileLoading || roleLoading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -137,7 +214,27 @@ const StudentList = () => {
     );
   }
 
-  const filteredStudents = students
+  const scopedStudents = isAdmin
+    ? students
+    : isHod
+      ? students.filter((student) => !hodTechCode || getTechnologyCode(student.technology) === hodTechCode)
+      : assignments.length === 0
+        ? []
+        : students.filter((student) => {
+          const matchesAllocation = assignments.some(
+            (a) =>
+              a.technology_code === getTechnologyCode(student.technology) &&
+              a.semester === student.semester &&
+              (!a.batch || a.batch === student.batch),
+          );
+          if (!matchesAllocation) return false;
+          if (enrolledStudentIds && enrolledStudentIds.size > 0) {
+            return enrolledStudentIds.has(student.id);
+          }
+          return true;
+        });
+
+  const filteredStudents = scopedStudents
     .filter(student => {
       const searchLower = searchQuery.toLowerCase();
       const matchesSearch = (
@@ -385,28 +482,30 @@ const StudentList = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header 
-        userName={profile?.full_name} 
-        userRole="teacher"
-        onLogout={handleLogout} 
-      />
-
-      <main className="container mx-auto px-4 py-6 max-w-7xl">
+    <DashboardLayout>
+      <div>
         {/* Back Button & Title */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
           <div className="flex items-center gap-4">
             <Button 
               variant="ghost" 
               size="icon"
-              onClick={() => navigate('/teacher')}
+              onClick={() => navigate(isAdmin ? '/admin' : isHod ? '/hod' : '/teacher')}
               className="shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </Button>
             <div>
-              <h1 className="text-2xl font-bold text-foreground">Student Directory</h1>
-              <p className="text-muted-foreground text-sm">Manage, search and review student records</p>
+              <h1 className="text-2xl font-bold text-foreground">
+                {isHod && hodTechCode ? `Department Students (${hodTechCode})` : 'Student Directory'}
+              </h1>
+              <p className="text-muted-foreground text-sm">
+                {isAdmin
+                  ? 'Manage, search and review student records'
+                  : isHod
+                    ? 'Enrolled students across your department and semesters'
+                    : 'Enrolled students in your allocated classes'}
+              </p>
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -426,13 +525,15 @@ const StudentList = () => {
               <Download className="w-4 h-4 mr-2" />
               CSV
             </Button>
-            <Button 
-              onClick={() => navigate('/student-registration')}
-              className="gradient-primary text-primary-foreground shadow-sm hover:opacity-95"
-            >
-              <UserPlus className="w-4 h-4 mr-2" />
-              Add Student
-            </Button>
+            {isAdmin && (
+              <Button 
+                onClick={() => navigate('/student-registration')}
+                className="gradient-primary text-primary-foreground shadow-sm hover:opacity-95"
+              >
+                <UserPlus className="w-4 h-4 mr-2" />
+                Add Student
+              </Button>
+            )}
           </div>
         </div>
 
@@ -446,20 +547,54 @@ const StudentList = () => {
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-              <TechnologySelector 
-                value={selectedTechnology} 
-                onChange={setSelectedTechnology}
-              />
+              {isAdmin ? (
+                <TechnologySelector 
+                  value={selectedTechnology} 
+                  onChange={setSelectedTechnology}
+                />
+              ) : isHod ? (
+                <Input
+                  value={
+                    hodTechCode
+                      ? `${technologies.find((t) => t.code === hodTechCode)?.name || 'Technology'} (${hodTechCode})`
+                      : 'Department Not Assigned'
+                  }
+                  disabled
+                />
+              ) : (
+                <Select
+                  value={selectedTechnology || 'all'}
+                  onValueChange={(v) => setSelectedTechnology(v === 'all' ? '' : v)}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="All Allocated Technologies" />
+                  </SelectTrigger>
+                  <SelectContent className="bg-popover border shadow-lg z-50">
+                    <SelectItem value="all">All Allocated Technologies</SelectItem>
+                    {allocatedTechCodes.map((code) => {
+                      const t = technologies.find((tech) => tech.code === code);
+                      return (
+                        <SelectItem key={code} value={code}>
+                          {t?.name || `Technology ${code}`} ({code})
+                        </SelectItem>
+                      );
+                    })}
+                  </SelectContent>
+                </Select>
+              )}
               <Select 
-                value={selectedSemester?.toString() || ''} 
+                value={selectedSemester?.toString() || 'all'} 
                 onValueChange={(v) => setSelectedSemester(v && v !== 'all' ? parseInt(v) : undefined)}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder="All Semesters" />
+                  <SelectValue placeholder={isAdmin || isHod ? 'All Semesters' : 'All Allocated Semesters'} />
                 </SelectTrigger>
                 <SelectContent className="bg-popover border shadow-lg z-50">
-                  <SelectItem value="all">All Semesters</SelectItem>
-                  {semesters.map((sem) => (
+                  <SelectItem value="all">{isAdmin || isHod ? 'All Semesters' : 'All Allocated Semesters'}</SelectItem>
+                  {(isAdmin || isHod
+                    ? semesters
+                    : semesters.filter((sem) => allocatedSemesters.includes(sem.value))
+                  ).map((sem) => (
                     <SelectItem key={sem.value} value={sem.value.toString()}>
                       {sem.label}
                     </SelectItem>
@@ -543,7 +678,7 @@ const StudentList = () => {
               <div className="flex items-center gap-3">
                 <Users className="w-8 h-8 text-primary" />
                 <div>
-                  <p className="text-2xl font-bold">{students.length}</p>
+                  <p className="text-2xl font-bold">{scopedStudents.length}</p>
                   <p className="text-xs text-muted-foreground">Total Students</p>
                 </div>
               </div>
@@ -555,7 +690,7 @@ const StudentList = () => {
                 <GraduationCap className="w-8 h-8 text-accent" />
                 <div>
                   <p className="text-2xl font-bold">
-                    {new Set(students.map(s => s.semester).filter(Boolean)).size}
+                    {new Set(scopedStudents.map(s => s.semester).filter(Boolean)).size}
                   </p>
                   <p className="text-xs text-muted-foreground">Semesters</p>
                 </div>
@@ -568,7 +703,7 @@ const StudentList = () => {
                 <Calendar className="w-8 h-8 text-success" />
                 <div>
                   <p className="text-2xl font-bold">
-                    {new Set(students.map(s => s.batch).filter(Boolean)).size}
+                    {new Set(scopedStudents.map(s => s.batch).filter(Boolean)).size}
                   </p>
                   <p className="text-xs text-muted-foreground">Batches</p>
                 </div>
@@ -600,16 +735,26 @@ const StudentList = () => {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {studentsLoading ? (
+            {studentsLoading || (!isAdmin && !isHod && assignmentsLoading) ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="w-8 h-8 animate-spin text-primary" />
               </div>
             ) : filteredStudents.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
+              <div className="flex flex-col items-center justify-center py-12 text-muted-foreground text-center">
                 <AlertCircle className="w-12 h-12 mb-3 opacity-40" />
-                <p className="text-base font-semibold text-foreground">No students found</p>
+                <p className="text-base font-semibold text-foreground">
+                  {!isAdmin && !isHod && assignments.length === 0
+                    ? 'No teaching allocations assigned'
+                    : 'No students found'}
+                </p>
                 <p className="text-xs mt-1">
-                  {searchQuery ? 'Try adjusting your search criteria' : 'Click "Add Student" above to enroll students'}
+                  {searchQuery
+                    ? 'Try adjusting your search criteria'
+                    : !isAdmin && !isHod && assignments.length === 0
+                      ? 'An administrator must allocate you to a class and student group before enrolled students appear here.'
+                      : isAdmin
+                        ? 'Click "Add Student" above to enroll students'
+                        : 'No enrolled students match your current department filters'}
                 </p>
               </div>
             ) : (
@@ -629,7 +774,7 @@ const StudentList = () => {
                       <TableHead>Contract</TableHead>
                       <TableHead>Diploma Reg</TableHead>
                       <TableHead>Contact</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      {isAdmin && <TableHead className="text-right">Actions</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -716,26 +861,28 @@ const StudentList = () => {
                             )}
                           </div>
                         </TableCell>
-                        <TableCell className="text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => handleEdit(student)}
-                              className="h-8 w-8 text-primary hover:text-primary hover:bg-primary/10"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={() => handleDelete(student)}
-                              className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </Button>
-                          </div>
-                        </TableCell>
+                        {isAdmin && (
+                          <TableCell className="text-right">
+                            <div className="flex items-center justify-end gap-1">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => handleEdit(student)}
+                                className="h-8 w-8 text-primary hover:text-primary hover:bg-primary/10"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={() => handleDelete(student)}
+                                className="h-8 w-8 text-destructive hover:text-destructive hover:bg-destructive/10"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </Button>
+                            </div>
+                          </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -744,7 +891,7 @@ const StudentList = () => {
             )}
           </CardContent>
         </Card>
-      </main>
+      </div>
 
       {/* Edit Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
@@ -943,7 +1090,7 @@ const StudentList = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </DashboardLayout>
   );
 };
 

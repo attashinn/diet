@@ -1,865 +1,1155 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAuth } from '@/hooks/useAuth';
-import { useProfile } from '@/hooks/useProfile';
-import { useStudents } from '@/hooks/useStudents';
-import { useSubjects } from '@/hooks/useSubjects';
-import { useAssessmentMarks, AssessmentMarkInput } from '@/hooks/useAssessmentMarks';
-import { useTechnologies } from '@/hooks/useTechnologies';
-import { supabase } from '@/integrations/supabase/client';
-import ExcelJS from 'exceljs';
 import {
-  filterStudentsBySection,
-  summarizeEvaluationAttendance,
-  type AttendanceSummary,
-  type EvaluationAttendanceRecord,
-} from '@/lib/evaluation-sheet';
-import Header from '@/components/Header';
-import TechnologySelector from '@/components/TechnologySelector';
-import SemesterSelector from '@/components/SemesterSelector';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { toast } from 'sonner';
-import { 
-  ArrowLeft,
-  Loader2,
-  Save,
-  Users,
-  BookOpen,
   AlertCircle,
-  FileText,
+  ArrowLeft,
+  BookOpen,
   Calculator,
+  CheckCircle2,
   ClipboardList,
   Download,
-  Printer,
+  FileSpreadsheet,
+  FileText,
+  History,
+  Loader2,
+  Lock,
+  Plus,
+  RefreshCw,
+  Save,
+  Send,
+  Settings2,
+  ShieldCheck,
+  Unlock,
+  Users,
 } from 'lucide-react';
+import DashboardLayout from '@/components/DashboardLayout';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useAuth } from '@/hooks/useAuth';
+import { useProfile } from '@/hooks/useProfile';
+import { useUserRole } from '@/hooks/useUserRole';
+import { useTeacherAssignments, type TeacherAssignment } from '@/hooks/useTeacherAssignments';
+import { useTechnologies } from '@/hooks/useTechnologies';
+import {
+  useAssessmentBlueprints,
+  useAssessmentSheetWorkspace,
+} from '@/hooks/useAssessmentMarks';
+import {
+  ASSESSMENT_CATEGORY_LABELS,
+  computeAssessmentTotals,
+  detectAssignmentOverride,
+  formatWorkflowStatusLabel,
+  getMarkComponentValue,
+  validateMarksRow,
+  withMarkComponentValue,
+  type AssessmentBlueprintComponent,
+  type AssessmentCategory,
+  type AssessmentRosterRow,
+  type AssessmentSourceType,
+} from '@/lib/assessment-utils';
+import {
+  exportAssessmentSheetExcel,
+  exportAssessmentSheetPdf,
+} from '@/lib/assessment-exports';
+import { toast } from 'sonner';
 
-interface StudentMark {
-  studentId: string;
-  rollNumber: string;
-  name: string;
-  batch: string | null;
-  // Theory
-  tc_attendance: number;
-  tc_class_test: number;
-  tc_quiz: number;
-  tc_midterm: number;
-  tc_assignment: number;
-  tc_total: number;
-  // Practical
-  pc_attendance: number;
-  pc_oral: number;
-  pc_homework: number;
-  pc_behavior: number;
-  pc_job: number;
-  pc_report: number;
-  pc_total: number;
-  // Grand
-  grand_total: number;
-}
-
-// Max marks configuration
-const MAX_MARKS = {
-  // Theory (Total: 20)
-  tc_attendance: 3,
-  tc_class_test: 5,
-  tc_quiz: 2,
-  tc_midterm: 5,
-  tc_assignment: 5,
-  // Practical (Total: 30)
-  pc_attendance: 5,
-  pc_oral: 5,
-  pc_homework: 5,
-  pc_behavior: 5,
-  pc_job: 5,
-  pc_report: 5,
-};
-
-const EMPTY_ATTENDANCE_SUMMARY: AttendanceSummary = {
-  classesHeld: 0,
-  present: 0,
-  absent: 0,
-  late: 0,
-  leave: 0,
-  attendancePercentage: 0,
+type DraftBlueprintComponent = Omit<AssessmentBlueprintComponent, 'id' | 'blueprint_id'> & {
+  id?: string;
 };
 
 const AssessmentMarks = () => {
   const navigate = useNavigate();
-  const { user, signOut } = useAuth();
-  const { profile, loading: profileLoading, teacherDetails } = useProfile();
+  const { user } = useAuth();
+  const { loading: profileLoading, teacherDetails } = useProfile();
+  const { role, loading: roleLoading } = useUserRole(user?.id);
   const { technologies } = useTechnologies();
 
-  const [selectedTechnology, setSelectedTechnology] = useState('');
-  const [selectedSemester, setSelectedSemester] = useState(1);
-  const [selectedSubjectId, setSelectedSubjectId] = useState('');
-  const [selectedSection, setSelectedSection] = useState('all');
-  const [studentMarks, setStudentMarks] = useState<StudentMark[]>([]);
-  const [attendanceSummaries, setAttendanceSummaries] = useState<Map<string, AttendanceSummary>>(() => new Map());
-  const [attendanceLoading, setAttendanceLoading] = useState(false);
-  const [attendanceError, setAttendanceError] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState('theory');
+  const isAdmin = role === 'admin';
+  const isHod = role === 'hod';
+  const isTeacher = role === 'teacher';
 
-  // Get technology code from selected technology name or code
-  const getTechnologyCode = (techIdentifier: string) => {
-    if (!techIdentifier) return '';
-    const tech = technologies.find(t => 
-      t.code === techIdentifier || 
-      t.name_bn === techIdentifier || 
-      t.name === techIdentifier ||
-      (techIdentifier.includes('Computer') && t.code === '85') ||
-      (techIdentifier.includes('কম্পিউটার') && t.code === '85')
+  const hodDeptCode = useMemo(() => {
+    if (!isHod) return '';
+    if (teacherDetails?.department_code) return teacherDetails.department_code;
+    const deptName = teacherDetails?.department || '';
+    const match = technologies.find(
+      (t) => t.code === deptName || t.name === deptName || t.name_bn === deptName,
     );
-    return tech?.code || techIdentifier;
-  };
+    return match?.code || '';
+  }, [isHod, teacherDetails?.department_code, teacherDetails?.department, technologies]);
 
-  const technologyCode = getTechnologyCode(selectedTechnology);
+  const [selectedTechnology, setSelectedTechnology] = useState<string>('');
+  const [selectedSemester, setSelectedSemester] = useState<string>('all');
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<string>('marks');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
 
-  const { students, loading: studentsLoading } = useStudents(technologyCode, selectedSemester);
-  const { subjects, loading: subjectsLoading } = useSubjects(selectedSemester, technologyCode);
-  const { marks, loading: marksLoading, bulkUpsertMarks, getMarkByStudentId } = useAssessmentMarks(selectedSubjectId, selectedSemester);
-
-  // Get selected subject info
-  const selectedSubject = subjects.find(s => s.id === selectedSubjectId);
-  const sectionOptions = Array.from(new Set(
-    students.map((student) => student.batch?.trim()).filter((batch): batch is string => Boolean(batch)),
-  )).sort((a, b) => a.localeCompare(b, 'bn'));
-  const sectionFilteredMarks = filterStudentsBySection(studentMarks, selectedSection);
-  const evaluationRows = sectionFilteredMarks.map((student) => ({
-    ...student,
-    attendance: attendanceSummaries.get(student.studentId) ?? EMPTY_ATTENDANCE_SUMMARY,
-  }));
-  const selectedSectionLabel = selectedSection === 'all'
-    ? 'All Sections / Batches'
-    : selectedSection === 'unassigned'
-      ? 'Unassigned Section'
-      : selectedSection.slice('batch:'.length);
-
-  // Initialize student marks when students or existing marks change
   useEffect(() => {
-    if (students.length > 0) {
-      const initialMarks: StudentMark[] = students.map(student => {
-        const existingMark = getMarkByStudentId(student.id);
-        
-        return {
-          studentId: student.id,
-          rollNumber: student.roll_number,
-          name: student.profile?.full_name || 'N/A',
-          batch: student.batch,
-          tc_attendance: existingMark?.tc_attendance || 0,
-          tc_class_test: existingMark?.tc_class_test || 0,
-          tc_quiz: existingMark?.tc_quiz || 0,
-          tc_midterm: existingMark?.tc_midterm || 0,
-          tc_assignment: existingMark?.tc_assignment || 0,
-          tc_total: existingMark?.tc_total || 0,
-          pc_attendance: existingMark?.pc_attendance || 0,
-          pc_oral: existingMark?.pc_oral || 0,
-          pc_homework: existingMark?.pc_homework || 0,
-          pc_behavior: existingMark?.pc_behavior || 0,
-          pc_job: existingMark?.pc_job || 0,
-          pc_report: existingMark?.pc_report || 0,
-          pc_total: existingMark?.pc_total || 0,
-          grand_total: existingMark?.grand_total || 0,
-        };
-      });
-      
-      setStudentMarks(initialMarks);
-    } else {
-      setStudentMarks([]);
+    if (isHod && hodDeptCode) {
+      setSelectedTechnology(hodDeptCode);
     }
-  }, [students, marks]);
+  }, [isHod, hodDeptCode]);
+
+  const effectiveTechFilter = isHod
+    ? hodDeptCode || undefined
+    : selectedTechnology && selectedTechnology !== 'all'
+      ? selectedTechnology
+      : undefined;
+  const effectiveSemesterFilter =
+    selectedSemester !== 'all' ? Number(selectedSemester) : undefined;
+
+  const assignmentsEnabled = Boolean(
+    !roleLoading &&
+      !profileLoading &&
+      (isAdmin || (isHod && hodDeptCode) || (isTeacher && teacherDetails?.id)),
+  );
+
+  const {
+    assignments,
+    loading: assignmentsLoading,
+  } = useTeacherAssignments(effectiveTechFilter, effectiveSemesterFilter, {
+    teacherId: isTeacher ? teacherDetails?.id : undefined,
+    enabled: assignmentsEnabled,
+  });
+
+  const activeAllocations = useMemo(
+    () => assignments.filter((a) => a.is_active && a.subject),
+    [assignments],
+  );
 
   useEffect(() => {
-    setSelectedSection('all');
-  }, [selectedTechnology, selectedSemester]);
-
-  useEffect(() => {
-    const studentIds = students.map((student) => student.id);
-    if (!selectedSubjectId || studentIds.length === 0) {
-      setAttendanceSummaries(new Map());
-      setAttendanceLoading(false);
-      setAttendanceError(false);
+    if (activeAllocations.length === 0) {
+      setSelectedAssignmentId('');
       return;
     }
+    const stillValid = activeAllocations.some((a) => a.id === selectedAssignmentId);
+    if (!stillValid) {
+      setSelectedAssignmentId(activeAllocations[0].id);
+    }
+  }, [activeAllocations, selectedAssignmentId]);
 
-    let cancelled = false;
-    setAttendanceLoading(true);
-    setAttendanceError(false);
+  const selectedAssignment: TeacherAssignment | null = useMemo(
+    () => activeAllocations.find((a) => a.id === selectedAssignmentId) || null,
+    [activeAllocations, selectedAssignmentId],
+  );
 
-    const fetchAttendance = async () => {
-      const records: EvaluationAttendanceRecord[] = [];
-      try {
-        for (let offset = 0; ; offset += 1000) {
-          const { data, error } = await supabase
-            .from('attendance')
-            .select('student_id, status')
-            .eq('subject_id', selectedSubjectId)
-            .in('student_id', studentIds)
-            .range(offset, offset + 999);
+  const {
+    sheet,
+    roster,
+    auditLogs,
+    loading: sheetLoading,
+    error: sheetError,
+    saveSheetMarks,
+    transitionStatus,
+    syncAssignments,
+  } = useAssessmentSheetWorkspace(selectedAssignment?.id || null);
 
-          if (error) throw error;
-          records.push(...(data || []));
-          if (!data || data.length < 1000) break;
-        }
+  const {
+    loading: blueprintsLoading,
+    resolveForSubject,
+    upsertBlueprint,
+  } = useAssessmentBlueprints();
 
-        if (!cancelled) {
-          setAttendanceSummaries(summarizeEvaluationAttendance(studentIds, records));
-        }
-      } catch {
-        if (!cancelled) {
-          setAttendanceSummaries(new Map());
-          setAttendanceError(true);
-          toast.error('Could not load attendance data');
-        }
-      } finally {
-        if (!cancelled) setAttendanceLoading(false);
+  const resolvedBlueprint = useMemo(() => {
+    if (!selectedAssignment) return null;
+    return resolveForSubject(
+      selectedAssignment.subject_id,
+      selectedAssignment.technology_code,
+      selectedAssignment.semester,
+    );
+  }, [selectedAssignment, resolveForSubject]);
+
+  const activeComponents = useMemo(
+    () => (resolvedBlueprint?.components || []).filter((c) => c.is_active),
+    [resolvedBlueprint],
+  );
+
+  const filteredComponents = useMemo(() => {
+    if (categoryFilter === 'all') return activeComponents;
+    if (categoryFilter === 'exams') {
+      return activeComponents.filter(
+        (c) => c.category === 'theory_exam' || c.category === 'practical_exam',
+      );
+    }
+    return activeComponents.filter((c) => c.category === categoryFilter);
+  }, [activeComponents, categoryFilter]);
+
+  const [editableRoster, setEditableRoster] = useState<AssessmentRosterRow[]>([]);
+  const [hasChanges, setHasChanges] = useState(false);
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [workflowNotes, setWorkflowNotes] = useState('');
+  const [overwriteManualSync, setOverwriteManualSync] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [syncingAssignments, setSyncingAssignments] = useState(false);
+  const [transitioning, setTransitioning] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditableRoster(roster);
+    setHasChanges(false);
+  }, [roster]);
+
+  // Blueprint Editor local state
+  const [bpRegulationName, setBpRegulationName] = useState('');
+  const [bpVerified, setBpVerified] = useState(false);
+  const [bpNotes, setBpNotes] = useState('');
+  const [bpScopeMode, setBpScopeMode] = useState<'subject' | 'dept_sem' | 'global'>('subject');
+  const [bpComponents, setBpComponents] = useState<DraftBlueprintComponent[]>([]);
+  const [newCompKey, setNewCompKey] = useState('');
+  const [newCompLabel, setNewCompLabel] = useState('');
+  const [newCompCategory, setNewCompCategory] = useState<AssessmentCategory>('theory_continuous');
+  const [newCompMax, setNewCompMax] = useState('10');
+  const [newCompWeight, setNewCompWeight] = useState('100');
+  const [savingBlueprint, setSavingBlueprint] = useState(false);
+
+  useEffect(() => {
+    if (!resolvedBlueprint) {
+      setBpRegulationName('');
+      setBpVerified(false);
+      setBpNotes('');
+      setBpComponents([]);
+      return;
+    }
+    setBpRegulationName(resolvedBlueprint.regulation_name);
+    setBpVerified(resolvedBlueprint.is_curriculum_verified);
+    setBpNotes(resolvedBlueprint.notes || '');
+    setBpComponents(
+      resolvedBlueprint.components.map((c) => ({
+        id: c.id,
+        component_key: c.component_key,
+        label: c.label,
+        category: c.category,
+        max_marks: c.max_marks,
+        weight_percentage: c.weight_percentage,
+        source_type: c.source_type,
+        sort_order: c.sort_order,
+        is_active: c.is_active,
+      })),
+    );
+    if (resolvedBlueprint.subject_id) {
+      setBpScopeMode('subject');
+    } else if (resolvedBlueprint.technology_code) {
+      setBpScopeMode('dept_sem');
+    } else {
+      setBpScopeMode('subject');
+    }
+  }, [resolvedBlueprint]);
+
+  const canConfigureBlueprint = isAdmin || (isHod && Boolean(hodDeptCode));
+  const isLocked = sheet?.workflow_status === 'locked';
+  const requiresCorrectionReason =
+    sheet?.workflow_status === 'submitted' || sheet?.workflow_status === 'reviewed';
+  const canEditMarks =
+    Boolean(sheet) &&
+    !isLocked &&
+    (isAdmin || isHod || (isTeacher && teacherDetails?.id === sheet?.teacher_id));
+
+  const rowValidationErrors = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const row of editableRoster) {
+      const { valid, errors } = validateMarksRow(row, activeComponents);
+      if (!valid) {
+        map.set(
+          row.student_id,
+          errors.map((e) => e.message),
+        );
       }
-    };
+    }
+    return map;
+  }, [editableRoster, activeComponents]);
 
-    void fetchAttendance();
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedSubjectId, students]);
-
-  if (!user) {
-    navigate('/auth');
-    return null;
-  }
-
-  if (profileLoading) {
-    return (
-      <div className="min-h-screen bg-background flex items-center justify-center">
-        <Loader2 className="w-8 h-8 animate-spin text-primary" />
-      </div>
-    );
-  }
-
-  const handleMarkChange = (studentId: string, field: keyof StudentMark, value: number) => {
-    const maxValue = MAX_MARKS[field as keyof typeof MAX_MARKS] || 100;
-    const clampedValue = Math.min(Math.max(0, value), maxValue);
-
-    setStudentMarks(prev => 
-      prev.map(sm => {
-        if (sm.studentId !== studentId) return sm;
-        
-        const updated = { ...sm, [field]: clampedValue };
-        
-        // Recalculate totals
-        updated.tc_total = updated.tc_attendance + updated.tc_class_test + 
-                          updated.tc_quiz + updated.tc_midterm + updated.tc_assignment;
-        updated.pc_total = updated.pc_attendance + updated.pc_oral + 
-                          updated.pc_homework + updated.pc_behavior + 
-                          updated.pc_job + updated.pc_report;
-        updated.grand_total = updated.tc_total + updated.pc_total;
-        
+  const handleMarkChange = (studentId: string, componentKey: string, rawValue: string) => {
+    const parsed = rawValue === '' ? 0 : parseFloat(rawValue);
+    const safeVal = Number.isFinite(parsed) ? parsed : 0;
+    setEditableRoster((prev) =>
+      prev.map((row) => {
+        if (row.student_id !== studentId) return row;
+        const updated = withMarkComponentValue(row, componentKey, safeVal);
+        const subjectType = selectedAssignment?.subject?.subject_type;
+        if (componentKey === 'tc_assignment' || componentKey === 'pc_homework') {
+          updated.assignment_manual_override = detectAssignmentOverride(updated, subjectType);
+        }
         return updated;
-      })
+      }),
     );
+    setHasChanges(true);
   };
 
-  const handleSave = async () => {
-    if (!selectedSubjectId) {
-      toast.error('Please select a subject');
-      return;
-    }
-
-    if (sectionFilteredMarks.length === 0) {
-      toast.error('No students found');
-      return;
-    }
-
-    setIsSaving(true);
-    
-    const inputs: AssessmentMarkInput[] = sectionFilteredMarks.map(sm => ({
-      student_id: sm.studentId,
-      subject_id: selectedSubjectId,
-      semester: selectedSemester,
-      teacher_id: teacherDetails?.id,
-      tc_attendance: sm.tc_attendance,
-      tc_class_test: sm.tc_class_test,
-      tc_quiz: sm.tc_quiz,
-      tc_midterm: sm.tc_midterm,
-      tc_assignment: sm.tc_assignment,
-      pc_attendance: sm.pc_attendance,
-      pc_oral: sm.pc_oral,
-      pc_homework: sm.pc_homework,
-      pc_behavior: sm.pc_behavior,
-      pc_job: sm.pc_job,
-      pc_report: sm.pc_report,
-    }));
-
-    const { error } = await bulkUpsertMarks(inputs);
-
-    if (error) {
-      toast.error('Failed to save assessment marks');
-    } else {
-      toast.success('Assessment marks saved successfully');
-    }
-    
-    setIsSaving(false);
+  const handleRemarksChange = (studentId: string, value: string) => {
+    setEditableRoster((prev) =>
+      prev.map((row) => (row.student_id === studentId ? { ...row, remarks: value } : row)),
+    );
+    setHasChanges(true);
   };
 
-  const handleLogout = async () => {
-    await signOut();
-    navigate('/auth');
+  const handleApplyAttendanceScores = () => {
+    const attComps = activeComponents.filter((c) => c.source_type === 'attendance_sync');
+    if (attComps.length === 0) {
+      toast.info('No active attendance-linked component in this blueprint.');
+      return;
+    }
+    setEditableRoster((prev) =>
+      prev.map((row) => {
+        let next = { ...row };
+        for (const comp of attComps) {
+          const pct = Math.max(0, Math.min(100, Number(row.attendance_percentage || 0)));
+          const computed = Math.round(((pct / 100) * comp.max_marks) * 100) / 100;
+          next = withMarkComponentValue(next, comp.component_key, computed);
+        }
+        return next;
+      }),
+    );
+    setHasChanges(true);
+    toast.success('Attendance scores calculated from logged attendance. Click Save Marks to persist.');
   };
 
-  // Calculate averages
-  const calculateAverage = (field: keyof StudentMark) => {
-    if (sectionFilteredMarks.length === 0) return 0;
-    const sum = sectionFilteredMarks.reduce((acc, sm) => acc + (sm[field] as number), 0);
-    return (sum / sectionFilteredMarks.length).toFixed(1);
-  };
-
-  // Print evaluation sheet; browsers can save this printout as a PDF.
-  const exportMarksToPDF = () => {
-    if (attendanceLoading) {
-      toast.info('Please wait while attendance data loads');
-      return;
-    }
-    if (attendanceError) {
-      toast.error('Cannot generate evaluation sheet without attendance data');
-      return;
-    }
-    if (evaluationRows.length === 0) {
-      toast.error('No evaluation records available');
-      return;
-    }
-
-    toast.info('Select "Save as PDF" in the browser print dialogue');
-    window.print();
-  };
-
-  const exportMarksToExcel = async () => {
-    if (attendanceLoading) {
-      toast.info('Please wait while attendance data loads');
-      return;
-    }
-    if (attendanceError) {
-      toast.error('Cannot generate evaluation sheet without attendance data');
-      return;
-    }
-    if (evaluationRows.length === 0) {
-      toast.error('No evaluation records available');
-      return;
-    }
-
+  const handleSyncAssignmentScores = async () => {
+    if (!sheet) return;
+    setSyncingAssignments(true);
     try {
-      const workbook = new ExcelJS.Workbook();
-      const sheet = workbook.addWorksheet('Evaluation Sheet');
-      const headers = [
-        'SL', 'Roll No', 'Student Name', 'Section / Batch',
-        'Total Classes', 'Present', 'Absent', 'Late', 'Leave', 'Attendance %',
-        'TC Attendance', 'Class Test', 'Quiz', 'Midterm', 'Assignment', 'TC Total',
-        'PC Attendance', 'Oral / Viva', 'Homework', 'Behavior', 'Job Practice', 'Report', 'PC Total', 'Grand Total',
-      ];
+      const { data, error } = await syncAssignments(overwriteManualSync);
+      if (error) {
+        toast.error(error.message || 'Failed to sync assignment marks');
+        return;
+      }
+      const res = data as { synced_count?: number; skipped_manual_overrides?: number } | null;
+      const syncedCount = res?.synced_count ?? 0;
+      const skippedCount = res?.skipped_manual_overrides ?? 0;
+      toast.success(
+        `Synced ${syncedCount} student(s) from graded assignments${
+          skippedCount > 0 ? ` (${skippedCount} manual override(s) preserved)` : ''
+        }.`,
+      );
+      setHasChanges(false);
+    } finally {
+      setSyncingAssignments(false);
+    }
+  };
 
-      sheet.addRow(['Faculty Assessment & Evaluation Sheet']);
-      sheet.mergeCells(1, 1, 1, headers.length);
-      sheet.addRow([
-        `Technology: ${selectedTechnology} | Semester: ${selectedSemester} | Subject: ${selectedSubject?.name || selectedSubject?.name_bn || ''} (${selectedSubject?.code || ''}) | Section: ${selectedSectionLabel}`,
-      ]);
-      sheet.mergeCells(2, 1, 2, headers.length);
-      sheet.addRow([`Total Students: ${evaluationRows.length} | Instructor: ${profile?.full_name || ''}`]);
-      sheet.mergeCells(3, 1, 3, headers.length);
-      sheet.addRow(headers);
-      sheet.columns = [8, 13, 24, 16, 12, 10, 10, 10, 10, 12, 11, 11, 9, 11, 13, 10, 11, 10, 11, 10, 9, 10, 10, 11]
-        .map((width) => ({ width }));
+  const handleSaveMarks = async () => {
+    if (!sheet) return;
+    if (editableRoster.length === 0) {
+      toast.error('No enrolled students in this cohort to save.');
+      return;
+    }
+    if (rowValidationErrors.size > 0) {
+      const firstErr = Array.from(rowValidationErrors.values())[0]?.[0];
+      toast.error(firstErr || 'One or more marks exceed configured maximum limits.');
+      return;
+    }
+    if (requiresCorrectionReason && !correctionReason.trim()) {
+      toast.error('Enter a correction reason before saving edits to submitted or reviewed marks.');
+      return;
+    }
 
-      const headerRow = sheet.getRow(4);
-      headerRow.font = { bold: true };
-      headerRow.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-      headerRow.height = 34;
+    setSaving(true);
+    try {
+      const { error } = await saveSheetMarks(editableRoster, correctionReason.trim() || undefined);
+      if (error) {
+        toast.error(error.message || 'Failed to save assessment marks');
+        return;
+      }
+      toast.success('Assessment marks saved.');
+      setHasChanges(false);
+      setCorrectionReason('');
+    } finally {
+      setSaving(false);
+    }
+  };
 
-      evaluationRows.forEach((row, index) => {
-        sheet.addRow([
-          index + 1,
-          row.rollNumber,
-          row.name,
-          row.batch || '',
-          row.attendance.classesHeld,
-          row.attendance.present,
-          row.attendance.absent,
-          row.attendance.late,
-          row.attendance.leave,
-          row.attendance.attendancePercentage / 100,
-          row.tc_attendance,
-          row.tc_class_test,
-          row.tc_quiz,
-          row.tc_midterm,
-          row.tc_assignment,
-          row.tc_total,
-          row.pc_attendance,
-          row.pc_oral,
-          row.pc_homework,
-          row.pc_behavior,
-          row.pc_job,
-          row.pc_report,
-          row.pc_total,
-          row.grand_total,
-        ]);
+  const handleStatusTransition = async (
+    action:
+      | 'submit'
+      | 'return_to_draft'
+      | 'review'
+      | 'lock'
+      | 'unlock'
+      | 'release'
+      | 'unrelease',
+  ) => {
+    if (!sheet) return;
+    if (hasChanges) {
+      toast.error('Please save or discard unsaved mark edits before changing workflow state.');
+      return;
+    }
+    setTransitioning(action);
+    try {
+      const { error } = await transitionStatus(action, workflowNotes.trim() || undefined);
+      if (error) {
+        toast.error(error.message || `Failed to execute ${action}`);
+        return;
+      }
+      const messages: Record<typeof action, string> = {
+        submit: 'Assessment sheet submitted for HOD/Admin review.',
+        return_to_draft: 'Assessment sheet returned to Draft status.',
+        review: 'Assessment sheet marked as Reviewed.',
+        lock: 'Assessment sheet is now Locked.',
+        unlock: 'Assessment sheet unlocked for authorized corrections.',
+        release: 'Assessment marks released to enrolled students.',
+        unrelease: 'Assessment marks hidden from student view.',
+      };
+      toast.success(messages[action]);
+      setWorkflowNotes('');
+    } finally {
+      setTransitioning(null);
+    }
+  };
+
+  const handleAddBlueprintComponent = () => {
+    const normalizedKey = newCompKey
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (!/^[a-z][a-z0-9_]{1,48}$/.test(normalizedKey)) {
+      toast.error('Component key must start with a letter and use lowercase letters, numbers, or underscores.');
+      return;
+    }
+    if (!newCompLabel.trim()) {
+      toast.error('Component label is required.');
+      return;
+    }
+    if (bpComponents.some((c) => c.component_key === normalizedKey)) {
+      toast.error(`Component key "${normalizedKey}" already exists in this blueprint.`);
+      return;
+    }
+    const maxNum = Number(newCompMax);
+    const weightNum = Number(newCompWeight);
+    if (!Number.isFinite(maxNum) || maxNum < 0 || maxNum > 1000) {
+      toast.error('Max marks must be between 0 and 1000.');
+      return;
+    }
+    if (!Number.isFinite(weightNum) || weightNum < 0 || weightNum > 100) {
+      toast.error('Weight percentage must be between 0 and 100.');
+      return;
+    }
+
+    setBpComponents((prev) => [
+      ...prev,
+      {
+        component_key: normalizedKey,
+        label: newCompLabel.trim(),
+        category: newCompCategory,
+        max_marks: maxNum,
+        weight_percentage: weightNum,
+        source_type: 'manual',
+        sort_order: (prev.length + 1) * 10,
+        is_active: true,
+      },
+    ]);
+    setNewCompKey('');
+    setNewCompLabel('');
+  };
+
+  const handleSaveBlueprint = async () => {
+    if (!selectedAssignment) return;
+    if (!bpRegulationName.trim()) {
+      toast.error('Blueprint / curriculum name is required.');
+      return;
+    }
+    if (bpComponents.length === 0) {
+      toast.error('At least one component must exist in the blueprint.');
+      return;
+    }
+    for (const comp of bpComponents) {
+      if (!comp.label.trim() || comp.max_marks < 0 || comp.weight_percentage < 0 || comp.weight_percentage > 100) {
+        toast.error(`Check values for component "${comp.component_key}".`);
+        return;
+      }
+    }
+
+    setSavingBlueprint(true);
+    try {
+      const scopeSubjectId = bpScopeMode === 'subject' ? selectedAssignment.subject_id : null;
+      const scopeTechCode =
+        bpScopeMode === 'global'
+          ? null
+          : isHod
+            ? hodDeptCode
+            : selectedAssignment.technology_code;
+      const scopeSemester =
+        bpScopeMode === 'global' ? null : selectedAssignment.semester;
+
+      const existingMatchesScope =
+        resolvedBlueprint &&
+        resolvedBlueprint.subject_id === scopeSubjectId &&
+        resolvedBlueprint.technology_code === scopeTechCode &&
+        resolvedBlueprint.semester === scopeSemester;
+
+      const { error } = await upsertBlueprint({
+        id: existingMatchesScope ? resolvedBlueprint?.id : undefined,
+        subject_id: scopeSubjectId,
+        technology_code: scopeTechCode,
+        semester: scopeSemester,
+        regulation_name: bpRegulationName.trim(),
+        is_curriculum_verified: bpVerified,
+        notes: bpNotes.trim() || null,
+        components: bpComponents,
       });
 
-      sheet.getColumn(10).numFmt = '0.0%';
-      sheet.autoFilter = { from: 'A4', to: 'X4' };
-      sheet.views = [{ state: 'frozen', xSplit: 4, ySplit: 4 }];
-
-      const buffer = await workbook.xlsx.writeBuffer();
-      const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      const safeSubjectCode = (selectedSubject?.code || 'subject').replace(/[^\w-]/g, '_');
-      const safeSection = selectedSection === 'all'
-        ? 'all'
-        : selectedSection === 'unassigned'
-          ? 'unassigned'
-          : selectedSection.slice('batch:'.length).replace(/[^\w-]/g, '_');
-      anchor.href = url;
-      anchor.download = `Evaluation_${safeSubjectCode}_Sem${selectedSemester}_${safeSection}.xlsx`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-      toast.success('Excel evaluation sheet downloaded');
-    } catch {
-      toast.error('Failed to create Excel evaluation sheet');
+      if (error) {
+        toast.error(error.message || 'Failed to save assessment blueprint');
+        return;
+      }
+      toast.success('Curriculum assessment blueprint saved.');
+    } finally {
+      setSavingBlueprint(false);
     }
   };
+
+  const handleExportPdf = () => {
+    if (!selectedAssignment || !sheet || editableRoster.length === 0) {
+      toast.error('Select an active sheet with enrolled students first.');
+      return;
+    }
+    const code = selectedAssignment.subject?.code || 'SUBJECT';
+    exportAssessmentSheetPdf({
+      meta: {
+        subjectCode: code,
+        subjectName: selectedAssignment.subject?.name || 'Subject',
+        technologyCode: selectedAssignment.technology_code,
+        semester: selectedAssignment.semester,
+        batchLabel: selectedAssignment.batch_ref?.batch_code || selectedAssignment.batch,
+        sectionLabel: selectedAssignment.section?.name || selectedAssignment.section?.section_code,
+        teacherName: selectedAssignment.teacher?.profile?.full_name || 'Assigned Teacher',
+        regulationName: resolvedBlueprint?.regulation_name || 'Configured Blueprint',
+        isCurriculumVerified: Boolean(resolvedBlueprint?.is_curriculum_verified),
+        workflowStatus: sheet.workflow_status,
+        isReleased: sheet.is_released,
+      },
+      components: activeComponents,
+      rows: editableRoster,
+      filename: `Assessment_${code}_Sem${selectedAssignment.semester}.pdf`,
+    });
+    toast.success('PDF assessment sheet downloaded.');
+  };
+
+  const handleExportExcel = async () => {
+    if (!selectedAssignment || !sheet || editableRoster.length === 0) {
+      toast.error('Select an active sheet with enrolled students first.');
+      return;
+    }
+    const code = selectedAssignment.subject?.code || 'SUBJECT';
+    await exportAssessmentSheetExcel({
+      meta: {
+        subjectCode: code,
+        subjectName: selectedAssignment.subject?.name || 'Subject',
+        technologyCode: selectedAssignment.technology_code,
+        semester: selectedAssignment.semester,
+        batchLabel: selectedAssignment.batch_ref?.batch_code || selectedAssignment.batch,
+        sectionLabel: selectedAssignment.section?.name || selectedAssignment.section?.section_code,
+        teacherName: selectedAssignment.teacher?.profile?.full_name || 'Assigned Teacher',
+        regulationName: resolvedBlueprint?.regulation_name || 'Configured Blueprint',
+        isCurriculumVerified: Boolean(resolvedBlueprint?.is_curriculum_verified),
+        workflowStatus: sheet.workflow_status,
+        isReleased: sheet.is_released,
+      },
+      components: activeComponents,
+      rows: editableRoster,
+      filename: `Assessment_${code}_Sem${selectedAssignment.semester}.xlsx`,
+    });
+    toast.success('Excel (.xlsx) assessment sheet downloaded.');
+  };
+
+  const backRoute = isAdmin
+    ? '/admin'
+    : isHod
+      ? '/hod-dashboard'
+      : '/teacher-dashboard';
+
+  if (profileLoading || roleLoading) {
+    return (
+      <DashboardLayout>
+        <div className="flex items-center justify-center py-20">
+          <Loader2 className="w-7 h-7 animate-spin text-primary" />
+        </div>
+      </DashboardLayout>
+    );
+  }
 
   return (
-    <div className="min-h-screen bg-background">
-      <div className="print:hidden">
-        <Header
-          userName={profile?.full_name}
-          userRole="teacher"
-          onLogout={handleLogout}
-        />
-      </div>
+    <DashboardLayout>
+      <div className="space-y-6 animate-fade-in">
+        {/* Header */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" size="icon" onClick={() => navigate(backRoute)} aria-label="Back">
+              <ArrowLeft className="w-5 h-5" />
+            </Button>
+            <div>
+              <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
+                <Calculator className="w-6 h-6 text-primary" />
+                Marks & Academic Assessment
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                Allocation-scoped continuous & exam marks, assignment sync, curriculum configuration, and review workflow
+              </p>
+            </div>
+          </div>
 
-      <main className="container mx-auto px-4 py-6 max-w-7xl print:hidden">
-        {/* Back Button & Title */}
-        <div className="flex items-center gap-4 mb-6">
-          <Button 
-            variant="ghost" 
-            size="icon"
-            onClick={() => navigate('/teacher')}
-            className="shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </Button>
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">Continuous Assessment Marks</h1>
-            <p className="text-muted-foreground text-sm">Enter and manage theoretical (TC) and practical (PC) marks</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportPdf}
+              disabled={!sheet || editableRoster.length === 0}
+            >
+              <FileText className="w-4 h-4 mr-1.5" />
+              Export PDF
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleExportExcel}
+              disabled={!sheet || editableRoster.length === 0}
+            >
+              <Download className="w-4 h-4 mr-1.5" />
+              Export Excel
+            </Button>
           </div>
         </div>
 
-        {/* Filters */}
-        <Card className="mb-6 glass-card">
-          <CardHeader className="pb-4">
-            <CardTitle className="text-lg flex items-center gap-2">
-              <BookOpen className="w-5 h-5 text-primary" />
-              Course Selection
+        {/* Allocation Filter & Selection Card */}
+        <Card className="glass-card">
+          <CardHeader className="pb-3">
+            <CardTitle className="text-base flex items-center gap-2">
+              <ClipboardList className="w-4 h-4 text-primary" />
+              Select Teaching Allocation & Enrolled Cohort
             </CardTitle>
+            <CardDescription>
+              {isTeacher
+                ? 'Showing only your active subject allocations and actively enrolled students.'
+                : isHod
+                  ? `Showing ${hodDeptCode || 'department'} active allocations for review, locking, release, and blueprint configuration.`
+                  : 'Filter by technology and semester to review or configure any active assessment register.'}
+            </CardDescription>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-              <TechnologySelector 
-                value={selectedTechnology} 
-                onChange={setSelectedTechnology}
-              />
-              <SemesterSelector 
-                value={selectedSemester} 
-                onChange={setSelectedSemester}
-              />
-              
-              {/* Subject Select */}
-              <Select value={selectedSubjectId} onValueChange={setSelectedSubjectId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Select Subject" />
-                </SelectTrigger>
-                <SelectContent className="bg-popover border shadow-lg z-50">
-                  {subjectsLoading ? (
-                    <div className="p-2 text-center text-muted-foreground">Loading...</div>
-                  ) : subjects.length === 0 ? (
-                    <div className="p-2 text-center text-muted-foreground">No subjects found</div>
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+              {!isTeacher && (
+                <div className="md:col-span-3 space-y-1.5">
+                  <Label className="text-xs">Technology / Department</Label>
+                  {isHod ? (
+                    <Input value={hodDeptCode || 'Department Not Assigned'} disabled />
                   ) : (
-                    subjects.map((subject) => (
-                      <SelectItem key={subject.id} value={subject.id}>
-                        <div className="flex flex-col">
-                          <span>{subject.name}</span>
-                          <span className="text-xs text-muted-foreground">{subject.code}</span>
-                        </div>
-                      </SelectItem>
-                    ))
+                    <Select
+                      value={selectedTechnology || 'all'}
+                      onValueChange={(val) => setSelectedTechnology(val === 'all' ? '' : val)}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="All Technologies" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Technologies</SelectItem>
+                        {technologies.map((tech) => (
+                          <SelectItem key={tech.id || tech.code} value={tech.code}>
+                            {tech.code} — {tech.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
                   )}
-                </SelectContent>
-              </Select>
+                </div>
+              )}
 
-              <Select value={selectedSection} onValueChange={setSelectedSection}>
-                <SelectTrigger aria-label="Select Section / Batch">
-                  <SelectValue placeholder="Select Section / Batch" />
-                </SelectTrigger>
-                <SelectContent className="bg-popover border shadow-lg z-50">
-                  <SelectItem value="all">All Sections / Batches</SelectItem>
-                  {sectionOptions.map((batch) => (
-                    <SelectItem key={batch} value={`batch:${batch}`}>
-                      {batch}
-                    </SelectItem>
-                  ))}
-                  {students.some((student) => !student.batch?.trim()) && (
-                    <SelectItem value="unassigned">Unassigned</SelectItem>
-                  )}
-                </SelectContent>
-              </Select>
+              <div className={isTeacher ? 'md:col-span-3 space-y-1.5' : 'md:col-span-2 space-y-1.5'}>
+                <Label className="text-xs">Semester</Label>
+                <Select value={selectedSemester} onValueChange={setSelectedSemester}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="All Semesters" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Semesters</SelectItem>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
+                      <SelectItem key={sem} value={String(sem)}>
+                        Semester {sem}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className={isTeacher ? 'md:col-span-9 space-y-1.5' : 'md:col-span-7 space-y-1.5'}>
+                <Label className="text-xs">Subject Allocation & Cohort</Label>
+                <Select
+                  value={selectedAssignmentId}
+                  onValueChange={setSelectedAssignmentId}
+                  disabled={assignmentsLoading || activeAllocations.length === 0}
+                >
+                  <SelectTrigger data-testid="assessment-allocation-select">
+                    <SelectValue
+                      placeholder={
+                        assignmentsLoading
+                          ? 'Loading allocations...'
+                          : 'No active allocations found for selection'
+                      }
+                    />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {activeAllocations.map((alloc) => (
+                      <SelectItem key={alloc.id} value={alloc.id}>
+                        {alloc.subject?.code} — {alloc.subject?.name} • {alloc.technology_code} Sem{' '}
+                        {alloc.semester}
+                        {alloc.batch_ref?.batch_code || alloc.batch
+                          ? ` • Batch ${alloc.batch_ref?.batch_code || alloc.batch}`
+                          : ''}
+                        {alloc.section?.name ? ` (${alloc.section.name})` : ''}
+                        {alloc.teacher?.profile?.full_name
+                          ? ` • ${alloc.teacher.profile.full_name}`
+                          : ''}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
+
+            {selectedAssignment && (
+              <div className="mt-4 pt-4 border-t border-border/50 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="outline" className="gap-1">
+                    <BookOpen className="w-3.5 h-3.5" />
+                    {selectedAssignment.subject?.code} ({selectedAssignment.subject?.subject_type || 'theory'})
+                  </Badge>
+                  <Badge variant="outline" className="gap-1">
+                    <Users className="w-3.5 h-3.5" />
+                    {editableRoster.length} Enrolled Student{editableRoster.length === 1 ? '' : 's'}
+                  </Badge>
+                  {resolvedBlueprint && (
+                    <Badge
+                      variant={resolvedBlueprint.is_curriculum_verified ? 'default' : 'secondary'}
+                      className="gap-1"
+                    >
+                      <Settings2 className="w-3.5 h-3.5" />
+                      {resolvedBlueprint.regulation_name}
+                      {!resolvedBlueprint.is_curriculum_verified && ' (Unverified Template)'}
+                    </Badge>
+                  )}
+                </div>
+
+                {sheet && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge
+                      data-testid="assessment-sheet-status-badge"
+                      variant={
+                        sheet.workflow_status === 'locked'
+                          ? 'default'
+                          : sheet.workflow_status === 'reviewed'
+                            ? 'secondary'
+                            : 'outline'
+                      }
+                    >
+                      {formatWorkflowStatusLabel(sheet.workflow_status, sheet.is_released)}
+                    </Badge>
+                    {sheet.is_released && (
+                      <Badge variant="default" className="bg-emerald-600 text-white">
+                        Visible to Students
+                      </Badge>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </CardContent>
         </Card>
 
-        {/* Subject Info */}
-        {selectedSubject && (
-          <Card className="mb-6 glass-card animate-fade-in">
-            <CardContent className="pt-6">
-              <div className="flex flex-wrap items-center gap-4">
-                <div className="flex items-center gap-2">
-                  <FileText className="w-5 h-5 text-primary" />
-                  <span className="font-medium">{selectedSubject.name}</span>
-                </div>
-                <Badge variant="outline">{selectedSubject.code}</Badge>
-                <Badge variant="secondary">{selectedSubject.subject_type === 'theory' ? 'Theory' : selectedSubject.subject_type === 'practical' ? 'Practical' : 'Theory + Practical'}</Badge>
-                <Badge className="bg-primary/10 text-primary">
-                  Credits: {selectedSubject.credit_theory}-{selectedSubject.credit_practical}-{selectedSubject.credit_total}
-                </Badge>
-              </div>
+        {/* Empty / Error states */}
+        {!assignmentsLoading && activeAllocations.length === 0 ? (
+          <Card className="glass-card">
+            <CardContent className="py-12 text-center space-y-2">
+              <AlertCircle className="w-10 h-10 text-muted-foreground mx-auto" />
+              <p className="font-medium text-foreground">No active teaching allocations available</p>
+              <p className="text-sm text-muted-foreground max-w-md mx-auto">
+                {isTeacher
+                  ? 'You do not have an active allocated subject matching the selected filters yet.'
+                  : 'Create or activate a teacher subject allocation before entering assessment marks.'}
+              </p>
             </CardContent>
           </Card>
-        )}
+        ) : sheetError ? (
+          <Card className="glass-card border-destructive/40">
+            <CardContent className="py-8 text-center text-destructive text-sm">
+              {sheetError}
+            </CardContent>
+          </Card>
+        ) : sheetLoading || blueprintsLoading ? (
+          <Card className="glass-card">
+            <CardContent className="py-16 flex items-center justify-center gap-2 text-muted-foreground text-sm">
+              <Loader2 className="w-5 h-5 animate-spin text-primary" />
+              Loading cohort roster and curriculum blueprint...
+            </CardContent>
+          </Card>
+        ) : (
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
+            <TabsList>
+              <TabsTrigger value="marks" className="gap-1.5">
+                <FileSpreadsheet className="w-4 h-4" />
+                Marks Entry & Review
+              </TabsTrigger>
+              <TabsTrigger value="blueprint" className="gap-1.5">
+                <Settings2 className="w-4 h-4" />
+                Curriculum Blueprint ({activeComponents.length})
+              </TabsTrigger>
+              <TabsTrigger value="audit" className="gap-1.5">
+                <History className="w-4 h-4" />
+                Audit History ({auditLogs.length})
+              </TabsTrigger>
+            </TabsList>
 
-        {/* Stats Summary */}
-        {selectedTechnology && selectedSubjectId && sectionFilteredMarks.length > 0 && (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-            <Card className="glass-card">
-              <CardContent className="pt-4 pb-4">
-                <div className="flex items-center gap-3">
-                  <Users className="w-8 h-8 text-primary" />
+            {/* Marks Entry & Review Tab */}
+            <TabsContent value="marks" className="space-y-4">
+              {resolvedBlueprint && !resolvedBlueprint.is_curriculum_verified && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
-                  <p className="text-2xl font-bold">{sectionFilteredMarks.length}</p>
-                    <p className="text-xs text-muted-foreground">Total Students</p>
+                    <span className="font-semibold">Unverified Curriculum Template Active:</span> Max marks and
+                    weights come from an editable template. Admin or HOD should verify them against the
+                    applicable BTEB curriculum in the <span className="underline">Curriculum Blueprint</span> tab.
                   </div>
                 </div>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="pt-4 pb-4">
-                <div className="flex items-center gap-3">
-                  <ClipboardList className="w-8 h-8 text-accent" />
-                  <div>
-                    <p className="text-2xl font-bold">{calculateAverage('tc_total')}</p>
-                    <p className="text-xs text-muted-foreground">Avg TC (/20)</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="pt-4 pb-4">
-                <div className="flex items-center gap-3">
-                  <Calculator className="w-8 h-8 text-success" />
-                  <div>
-                    <p className="text-2xl font-bold">{calculateAverage('pc_total')}</p>
-                    <p className="text-xs text-muted-foreground">Avg PC (/30)</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-            <Card className="glass-card">
-              <CardContent className="pt-4 pb-4">
-                <div className="flex items-center gap-3">
-                  <FileText className="w-8 h-8 text-warning" />
-                  <div>
-                    <p className="text-2xl font-bold">{calculateAverage('grand_total')}</p>
-                    <p className="text-xs text-muted-foreground">Avg Total (/50)</p>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        )}
+              )}
 
-        {/* Marks Entry Table */}
-        {selectedTechnology && selectedSubjectId && (
-          <Card className="glass-card animate-fade-in">
-            <CardHeader className="pb-4">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                <div>
-                  <CardTitle className="text-lg flex items-center gap-2">
-                    <FileText className="w-5 h-5 text-primary" />
-                    Marks Evaluation Sheet
-                  </CardTitle>
-                  <CardDescription>
-                    Theory Component (20) + Practical Component (30) = Total (50)
-                    {attendanceError && <span className="ml-2 text-destructive">Attendance data unavailable</span>}
-                  </CardDescription>
-                </div>
-                <div className="flex gap-2">
-                  <Button 
-                    onClick={handleSave}
-                    disabled={isSaving || studentMarks.length === 0}
-                    className="gradient-primary text-primary-foreground"
-                  >
-                    {isSaving ? (
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                    ) : (
-                      <Save className="w-4 h-4 mr-2" />
+              {/* Actions & Workflow Controls */}
+              <Card className="glass-card">
+                <CardContent className="pt-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    {/* Sub-category filter */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { id: 'all', label: 'All Components' },
+                        { id: 'theory_continuous', label: 'Theory Continuous' },
+                        { id: 'practical_continuous', label: 'Practical Continuous' },
+                        { id: 'exams', label: 'Examinations' },
+                      ].map((tab) => (
+                        <Button
+                          key={tab.id}
+                          size="sm"
+                          variant={categoryFilter === tab.id ? 'default' : 'outline'}
+                          onClick={() => setCategoryFilter(tab.id)}
+                        >
+                          {tab.label}
+                        </Button>
+                      ))}
+                    </div>
+
+                    {/* Sync & Save Controls */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {canEditMarks && (
+                        <>
+                          <label className="flex items-center gap-1.5 text-xs text-muted-foreground mr-1 cursor-pointer">
+                            <Checkbox
+                              checked={overwriteManualSync}
+                              onCheckedChange={(v) => setOverwriteManualSync(Boolean(v))}
+                            />
+                            Overwrite manual assignment edits
+                          </label>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleSyncAssignmentScores}
+                            disabled={syncingAssignments}
+                          >
+                            {syncingAssignments ? (
+                              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-4 h-4 mr-1.5" />
+                            )}
+                            Sync Assignment Marks
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={handleApplyAttendanceScores}
+                            disabled={editableRoster.length === 0}
+                          >
+                            Apply Attendance Score
+                          </Button>
+                          <Button
+                            size="sm"
+                            onClick={handleSaveMarks}
+                            disabled={saving || editableRoster.length === 0}
+                          >
+                            {saving ? (
+                              <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                            ) : (
+                              <Save className="w-4 h-4 mr-1.5" />
+                            )}
+                            Save Marks
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Correction reason & Workflow actions */}
+                  <div className="pt-3 border-t border-border/50 grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+                    {requiresCorrectionReason && canEditMarks && (
+                      <div className="lg:col-span-4 space-y-1">
+                        <Label className="text-xs text-amber-600 dark:text-amber-400">
+                          Correction Reason (Required on {sheet?.workflow_status} marks)
+                        </Label>
+                        <Input
+                          placeholder="e.g., Rechecked Lab Job script #12"
+                          value={correctionReason}
+                          onChange={(e) => setCorrectionReason(e.target.value)}
+                          data-testid="assessment-correction-reason"
+                        />
+                      </div>
                     )}
-                    Save Marks
-                  </Button>
-                  <Button 
-                    variant="outline"
-                    onClick={exportMarksToPDF}
-                    disabled={sectionFilteredMarks.length === 0 || attendanceLoading || attendanceError}
-                  >
-                    <Printer className="w-4 h-4 mr-2" />
-                    PDF
-                  </Button>
-                  <Button
-                    variant="outline"
-                    onClick={exportMarksToExcel}
-                    disabled={sectionFilteredMarks.length === 0 || attendanceLoading || attendanceError}
-                  >
-                    <Download className="w-4 h-4 mr-2" />
-                    Excel
-                  </Button>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {studentsLoading || marksLoading ? (
-                <div className="flex items-center justify-center py-8">
-                  <Loader2 className="w-6 h-6 animate-spin text-primary" />
-                </div>
-              ) : sectionFilteredMarks.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 text-muted-foreground">
-                  <AlertCircle className="w-12 h-12 mb-4 opacity-50" />
-                  <p className="text-lg font-medium">No students found</p>
-                  <p className="text-sm">No students enrolled in this technology and semester</p>
-                </div>
-              ) : (
-                <Tabs value={activeTab} onValueChange={setActiveTab}>
-                  <TabsList className="mb-4">
-                    <TabsTrigger value="theory">Theory Component (TC)</TabsTrigger>
-                    <TabsTrigger value="practical">Practical Component (PC)</TabsTrigger>
-                    <TabsTrigger value="summary">Summary</TabsTrigger>
-                  </TabsList>
 
-                  {/* Theory Component Tab */}
-                  <TabsContent value="theory">
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="w-[50px]">#</TableHead>
-                            <TableHead className="w-[80px]">Roll</TableHead>
-                            <TableHead className="min-w-[150px]">Name</TableHead>
-                            <TableHead className="text-center w-[80px]">Attendance<br/><span className="text-xs">(3)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Class Test<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Quiz<br/><span className="text-xs">(2)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Midterm<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Assignment<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Total<br/><span className="text-xs">(20)</span></TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {sectionFilteredMarks.map((sm, index) => (
-                            <TableRow key={sm.studentId} className="hover:bg-muted/50">
-                              <TableCell>{index + 1}</TableCell>
-                              <TableCell><Badge variant="outline">{sm.rollNumber}</Badge></TableCell>
-                              <TableCell className="font-medium">{sm.name}</TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.tc_attendance}
-                                  value={sm.tc_attendance}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'tc_attendance', parseFloat(e.target.value) || 0)}
-                                  className="w-16 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.tc_class_test}
-                                  value={sm.tc_class_test}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'tc_class_test', parseFloat(e.target.value) || 0)}
-                                  className="w-16 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.tc_quiz}
-                                  value={sm.tc_quiz}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'tc_quiz', parseFloat(e.target.value) || 0)}
-                                  className="w-16 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.tc_midterm}
-                                  value={sm.tc_midterm}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'tc_midterm', parseFloat(e.target.value) || 0)}
-                                  className="w-16 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.tc_assignment}
-                                  value={sm.tc_assignment}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'tc_assignment', parseFloat(e.target.value) || 0)}
-                                  className="w-16 text-center"
-                                />
-                              </TableCell>
-                              <TableCell className="text-center font-bold text-primary">{sm.tc_total}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+                    {(isAdmin || isHod || isTeacher) && (
+                      <div
+                        className={
+                          requiresCorrectionReason && canEditMarks ? 'lg:col-span-4 space-y-1' : 'lg:col-span-5 space-y-1'
+                        }
+                      >
+                        <Label className="text-xs">Workflow Review / Audit Note (Optional)</Label>
+                        <Input
+                          placeholder="Notes recorded in workflow audit log"
+                          value={workflowNotes}
+                          onChange={(e) => setWorkflowNotes(e.target.value)}
+                        />
+                      </div>
+                    )}
+
+                    <div
+                      className={
+                        requiresCorrectionReason && canEditMarks
+                          ? 'lg:col-span-4 flex flex-wrap justify-end gap-2'
+                          : 'lg:col-span-7 flex flex-wrap justify-end gap-2'
+                      }
+                    >
+                      {sheet?.workflow_status === 'draft' && (isTeacher || isAdmin) && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={transitioning !== null || editableRoster.length === 0}
+                          onClick={() => handleStatusTransition('submit')}
+                        >
+                          {transitioning === 'submit' ? (
+                            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                          ) : (
+                            <Send className="w-4 h-4 mr-1.5" />
+                          )}
+                          Submit for Review
+                        </Button>
+                      )}
+
+                      {(isHod || isAdmin) && sheet?.workflow_status === 'submitted' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={transitioning !== null}
+                          onClick={() => handleStatusTransition('review')}
+                        >
+                          {transitioning === 'review' ? (
+                            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-4 h-4 mr-1.5" />
+                          )}
+                          Mark Reviewed
+                        </Button>
+                      )}
+
+                      {(isHod || isAdmin) &&
+                        (sheet?.workflow_status === 'submitted' || sheet?.workflow_status === 'reviewed') && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={transitioning !== null}
+                            onClick={() => handleStatusTransition('return_to_draft')}
+                          >
+                            Return to Draft
+                          </Button>
+                        )}
+
+                      {(isHod || isAdmin) && !isLocked && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={transitioning !== null}
+                          onClick={() => handleStatusTransition('lock')}
+                        >
+                          <Lock className="w-4 h-4 mr-1.5" />
+                          Lock Sheet
+                        </Button>
+                      )}
+
+                      {(isHod || isAdmin) && isLocked && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={transitioning !== null}
+                          onClick={() => handleStatusTransition('unlock')}
+                        >
+                          <Unlock className="w-4 h-4 mr-1.5" />
+                          Unlock Sheet
+                        </Button>
+                      )}
+
+                      {(isHod || isAdmin) &&
+                        (sheet?.workflow_status === 'reviewed' || sheet?.workflow_status === 'locked') &&
+                        !sheet?.is_released && (
+                          <Button
+                            size="sm"
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                            disabled={transitioning !== null}
+                            onClick={() => handleStatusTransition('release')}
+                          >
+                            <ShieldCheck className="w-4 h-4 mr-1.5" />
+                            Release to Students
+                          </Button>
+                        )}
+
+                      {(isHod || isAdmin) && sheet?.is_released && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={transitioning !== null}
+                          onClick={() => handleStatusTransition('unrelease')}
+                        >
+                          Hide from Students
+                        </Button>
+                      )}
                     </div>
-                  </TabsContent>
+                  </div>
+                </CardContent>
+              </Card>
 
-                  {/* Practical Component Tab */}
-                  <TabsContent value="practical">
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="w-[50px]">#</TableHead>
-                            <TableHead className="w-[80px]">Roll</TableHead>
-                            <TableHead className="min-w-[150px]">Name</TableHead>
-                            <TableHead className="text-center w-[70px]">Attendance<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[70px]">Viva/Oral<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[70px]">Homework<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[70px]">Behavior<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[70px]">Lab Job<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[70px]">Report<br/><span className="text-xs">(5)</span></TableHead>
-                            <TableHead className="text-center w-[80px]">Total<br/><span className="text-xs">(30)</span></TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {sectionFilteredMarks.map((sm, index) => (
-                            <TableRow key={sm.studentId} className="hover:bg-muted/50">
-                              <TableCell>{index + 1}</TableCell>
-                              <TableCell><Badge variant="outline">{sm.rollNumber}</Badge></TableCell>
-                              <TableCell className="font-medium">{sm.name}</TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_attendance}
-                                  value={sm.pc_attendance}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_attendance', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_oral}
-                                  value={sm.pc_oral}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_oral', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_homework}
-                                  value={sm.pc_homework}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_homework', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_behavior}
-                                  value={sm.pc_behavior}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_behavior', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_job}
-                                  value={sm.pc_job}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_job', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  max={MAX_MARKS.pc_report}
-                                  value={sm.pc_report}
-                                  onChange={(e) => handleMarkChange(sm.studentId, 'pc_report', parseFloat(e.target.value) || 0)}
-                                  className="w-14 text-center"
-                                />
-                              </TableCell>
-                              <TableCell className="text-center font-bold text-success">{sm.pc_total}</TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
+              {/* Marks Grid */}
+              <Card className="glass-card overflow-hidden">
+                <CardContent className="p-0">
+                  {editableRoster.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-muted-foreground">
+                      No actively enrolled students found for this allocation cohort.
                     </div>
-                  </TabsContent>
-
-                  {/* Summary Tab */}
-                  <TabsContent value="summary">
+                  ) : filteredComponents.length === 0 ? (
+                    <div className="py-12 text-center text-sm text-muted-foreground">
+                      No active assessment components configured under this filter.
+                    </div>
+                  ) : (
                     <div className="overflow-x-auto">
                       <Table>
                         <TableHeader>
                           <TableRow>
-                            <TableHead className="w-[50px]">#</TableHead>
-                            <TableHead className="w-[100px]">Roll</TableHead>
-                            <TableHead>Student Name</TableHead>
-                            <TableHead className="text-center">TC (20)</TableHead>
-                            <TableHead className="text-center">PC (30)</TableHead>
-                            <TableHead className="text-center">Total (50)</TableHead>
-                            <TableHead className="text-center">Percentage</TableHead>
+                            <TableHead className="w-12">#</TableHead>
+                            <TableHead className="min-w-[180px]">Student & Roll</TableHead>
+                            <TableHead className="min-w-[110px]">Attendance</TableHead>
+                            {filteredComponents.map((comp) => (
+                              <TableHead key={comp.component_key} className="min-w-[115px] text-xs">
+                                <div>{comp.label}</div>
+                                <div className="text-[10px] font-normal text-muted-foreground">
+                                  Max {comp.max_marks}
+                                  {comp.weight_percentage !== 100 ? ` (@${comp.weight_percentage}%)` : ''}
+                                </div>
+                              </TableHead>
+                            ))}
+                            <TableHead className="min-w-[125px]">Weighted Total</TableHead>
+                            <TableHead className="min-w-[150px]">Remarks</TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {sectionFilteredMarks.map((sm, index) => {
-                            const percentage = ((sm.grand_total / 50) * 100).toFixed(1);
+                          {editableRoster.map((row, index) => {
+                            const totals = computeAssessmentTotals(row, activeComponents);
+                            const errs = rowValidationErrors.get(row.student_id) || [];
+                            const isSubjectPractical =
+                              selectedAssignment?.subject?.subject_type === 'practical';
                             return (
-                              <TableRow key={sm.studentId} className="hover:bg-muted/50">
-                                <TableCell>{index + 1}</TableCell>
-                                <TableCell><Badge variant="outline">{sm.rollNumber}</Badge></TableCell>
-                                <TableCell className="font-medium">{sm.name}</TableCell>
-                                <TableCell className="text-center font-semibold text-primary">{sm.tc_total}</TableCell>
-                                <TableCell className="text-center font-semibold text-success">{sm.pc_total}</TableCell>
-                                <TableCell className="text-center font-bold text-foreground">{sm.grand_total}</TableCell>
-                                <TableCell className="text-center">
-                                  <Badge variant={parseFloat(percentage) >= 60 ? 'default' : 'destructive'}>
-                                    {percentage}%
-                                  </Badge>
+                              <TableRow key={row.student_id} data-testid={`assessment-row-${row.roll_number}`}>
+                                <TableCell className="text-xs text-muted-foreground">{index + 1}</TableCell>
+                                <TableCell>
+                                  <div className="font-medium text-sm">{row.student_name}</div>
+                                  <div className="text-xs font-mono text-muted-foreground">
+                                    Roll {row.roll_number}
+                                    {row.batch_code ? ` • ${row.batch_code}` : ''}
+                                  </div>
+                                  {errs.length > 0 && (
+                                    <div className="text-[11px] text-destructive mt-0.5">{errs[0]}</div>
+                                  )}
+                                </TableCell>
+                                <TableCell className="text-xs tabular-nums">
+                                  {row.attendance_classes_held > 0 ? (
+                                    <div>
+                                      <span className="font-medium">{row.attendance_percentage}%</span>
+                                      <div className="text-[10px] text-muted-foreground">
+                                        {row.attendance_present}/{row.attendance_classes_held} classes
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="text-muted-foreground">No logs</span>
+                                  )}
+                                </TableCell>
+                                {filteredComponents.map((comp) => {
+                                  const val = getMarkComponentValue(row, comp.component_key);
+                                  const invalid = val < 0 || val > comp.max_marks;
+                                  const isAssignmentField =
+                                    comp.source_type === 'assignment_sync' ||
+                                    (isSubjectPractical
+                                      ? comp.component_key === 'pc_homework'
+                                      : comp.component_key === 'tc_assignment');
+
+                                  return (
+                                    <TableCell key={comp.component_key}>
+                                      <Input
+                                        type="number"
+                                        min={0}
+                                        max={comp.max_marks}
+                                        step="0.5"
+                                        value={val}
+                                        disabled={!canEditMarks}
+                                        onChange={(e) =>
+                                          handleMarkChange(row.student_id, comp.component_key, e.target.value)
+                                        }
+                                        className={`h-8 w-24 text-sm tabular-nums ${
+                                          invalid ? 'border-destructive focus-visible:ring-destructive' : ''
+                                        }`}
+                                        aria-label={`${row.roll_number}-${comp.component_key}`}
+                                      />
+                                      {isAssignmentField && row.assignment_synced_score !== null && (
+                                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                                          <Badge
+                                            variant={row.assignment_manual_override ? 'outline' : 'secondary'}
+                                            className="text-[9px] px-1 py-0"
+                                          >
+                                            {row.assignment_manual_override
+                                              ? `Manual (Sync: ${row.assignment_synced_score})`
+                                              : `Synced: ${row.assignment_synced_score}`}
+                                          </Badge>
+                                        </div>
+                                      )}
+                                      {isAssignmentField &&
+                                        row.assignment_synced_score === null &&
+                                        row.assignment_avg_scaled !== null && (
+                                          <div className="text-[10px] text-muted-foreground mt-0.5">
+                                            Pending sync: {row.assignment_avg_scaled}
+                                          </div>
+                                        )}
+                                    </TableCell>
+                                  );
+                                })}
+                                <TableCell className="tabular-nums">
+                                  <div className="font-semibold text-sm text-primary">
+                                    {totals.weightedGrandTotal} / {totals.weightedGrandMax}
+                                  </div>
+                                  <div className="text-xs text-muted-foreground">
+                                    {totals.percentage !== null ? `${totals.percentage}%` : '—'}
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  <Input
+                                    placeholder="Optional remarks"
+                                    value={row.remarks || ''}
+                                    disabled={!canEditMarks}
+                                    onChange={(e) => handleRemarksChange(row.student_id, e.target.value)}
+                                    className="h-8 text-xs min-w-[130px]"
+                                  />
                                 </TableCell>
                               </TableRow>
                             );
@@ -867,119 +1157,351 @@ const AssessmentMarks = () => {
                         </TableBody>
                       </Table>
                     </div>
-                  </TabsContent>
-                </Tabs>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
 
-        {/* No Selection Message */}
-        {(!selectedTechnology || !selectedSubjectId) && (
-          <Card className="glass-card">
-            <CardContent className="py-12">
-              <div className="flex flex-col items-center justify-center text-muted-foreground">
-                <FileText className="w-16 h-16 mb-4 opacity-30" />
-                <p className="text-lg font-medium">Select Technology & Subject</p>
-                <p className="text-sm">Choose technology, semester, and subject from above to enter assessment marks</p>
-              </div>
-            </CardContent>
-          </Card>
-        )}
-      </main>
+            {/* Curriculum Blueprint Tab */}
+            <TabsContent value="blueprint" className="space-y-4">
+              <Card className="glass-card">
+                <CardHeader>
+                  <CardTitle className="text-base">Curriculum Assessment Blueprint</CardTitle>
+                  <CardDescription>
+                    Configure component caps, weightings, and source types per applicable BTEB curriculum.
+                    Default template numbers are unverified placeholders until marked verified by Admin or HOD.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-5">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end">
+                    <div className="md:col-span-5 space-y-1.5">
+                      <Label className="text-xs">Regulation / Curriculum Label</Label>
+                      <Input
+                        value={bpRegulationName}
+                        disabled={!canConfigureBlueprint}
+                        onChange={(e) => setBpRegulationName(e.target.value)}
+                        placeholder="e.g., BTEB 2022 Probidhan — Theory 60 / Practical 40"
+                      />
+                    </div>
+                    <div className="md:col-span-3 space-y-1.5">
+                      <Label className="text-xs">Blueprint Scope</Label>
+                      <Select
+                        value={bpScopeMode}
+                        onValueChange={(v) => setBpScopeMode(v as 'subject' | 'dept_sem' | 'global')}
+                        disabled={!canConfigureBlueprint || isHod}
+                      >
+                        <SelectTrigger>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="subject">
+                            Subject Specific ({selectedAssignment?.subject?.code})
+                          </SelectItem>
+                          <SelectItem value="dept_sem">
+                            Department & Semester ({selectedAssignment?.technology_code} Sem{' '}
+                            {selectedAssignment?.semester})
+                          </SelectItem>
+                          {isAdmin && <SelectItem value="global">Global Default Template</SelectItem>}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="md:col-span-4 flex items-center gap-2 pb-2">
+                      <Switch
+                        id="bp-verified"
+                        checked={bpVerified}
+                        disabled={!canConfigureBlueprint}
+                        onCheckedChange={setBpVerified}
+                      />
+                      <Label htmlFor="bp-verified" className="text-xs cursor-pointer">
+                        Curriculum Verified against official BTEB rules
+                      </Label>
+                    </div>
+                  </div>
 
-      <style>{`
-        .evaluation-print-sheet { display: none; }
-        @media print {
-          @page { size: A3 landscape; margin: 8mm; }
-          body * { visibility: hidden; }
-          .evaluation-print-sheet,
-          .evaluation-print-sheet * { visibility: visible; }
-          .evaluation-print-sheet {
-            display: block !important;
-            position: absolute;
-            inset: 0;
-            width: 100%;
-            font-family: inherit;
-          }
-          .evaluation-print-sheet h1 { margin: 0 0 4pt; font-size: 15pt; }
-          .evaluation-print-sheet .evaluation-print-meta { margin-bottom: 8pt; font-size: 9pt; }
-          .evaluation-print-sheet table {
-            width: 100%;
-            border-collapse: collapse;
-            table-layout: fixed;
-            font-size: 6.5pt;
-            line-height: 1.15;
-          }
-          .evaluation-print-sheet th,
-          .evaluation-print-sheet td {
-            border: 0.5pt solid currentColor;
-            padding: 2pt;
-            text-align: center;
-            overflow-wrap: anywhere;
-          }
-          .evaluation-print-sheet th:nth-child(3),
-          .evaluation-print-sheet td:nth-child(3) { text-align: left; }
-          .evaluation-print-sheet thead { display: table-header-group; }
-          .evaluation-print-sheet tr { break-inside: avoid; }
-        }
-      `}</style>
-      <section className="evaluation-print-sheet hidden" aria-label="Faculty Assessment Sheet">
-        <h1>Daffodil Institute of Engineering & Technology</h1>
-        <p className="evaluation-print-meta">
-          Continuous Assessment Sheet | Technology: {selectedTechnology} | Semester: {selectedSemester} | Subject: {selectedSubject?.name || ''} ({selectedSubject?.code || ''}) | Section: {selectedSectionLabel} | Students: {evaluationRows.length} | Instructor: {profile?.full_name || ''}
-        </p>
-        <table>
-          <thead>
-            <tr>
-              <th rowSpan={2}>#</th>
-              <th rowSpan={2}>Roll</th>
-              <th rowSpan={2}>Student Name</th>
-              <th rowSpan={2}>Batch</th>
-              <th colSpan={6}>Attendance Summary</th>
-              <th colSpan={6}>Theory Component (TC)</th>
-              <th colSpan={7}>Practical Component (PC)</th>
-              <th rowSpan={2}>Total (50)</th>
-            </tr>
-            <tr>
-              <th>Classes</th><th>Present</th><th>Absent</th><th>Late</th><th>Leave</th><th>%</th>
-              <th>Attend (3)</th><th>CT (5)</th><th>Quiz (2)</th><th>Mid (5)</th><th>Assign (5)</th><th>TC (20)</th>
-              <th>Attend (5)</th><th>Viva (5)</th><th>HW (5)</th><th>Beh (5)</th><th>Job (5)</th><th>Rep (5)</th><th>PC (30)</th>
-            </tr>
-          </thead>
-          <tbody>
-            {evaluationRows.map((row, index) => (
-              <tr key={row.studentId}>
-                <td>{index + 1}</td>
-                <td>{row.rollNumber}</td>
-                <td>{row.name}</td>
-                <td>{row.batch || '—'}</td>
-                <td>{row.attendance.classesHeld}</td>
-                <td>{row.attendance.present}</td>
-                <td>{row.attendance.absent}</td>
-                <td>{row.attendance.late}</td>
-                <td>{row.attendance.leave}</td>
-                <td>{row.attendance.attendancePercentage.toFixed(1)}%</td>
-                <td>{row.tc_attendance}</td>
-                <td>{row.tc_class_test}</td>
-                <td>{row.tc_quiz}</td>
-                <td>{row.tc_midterm}</td>
-                <td>{row.tc_assignment}</td>
-                <td>{row.tc_total}</td>
-                <td>{row.pc_attendance}</td>
-                <td>{row.pc_oral}</td>
-                <td>{row.pc_homework}</td>
-                <td>{row.pc_behavior}</td>
-                <td>{row.pc_job}</td>
-                <td>{row.pc_report}</td>
-                <td>{row.pc_total}</td>
-                <td>{row.grand_total}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
-    </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Curriculum Notes</Label>
+                    <Input
+                      value={bpNotes}
+                      disabled={!canConfigureBlueprint}
+                      onChange={(e) => setBpNotes(e.target.value)}
+                      placeholder="Optional BTEB curriculum reference notes"
+                    />
+                  </div>
+
+                  <div className="overflow-x-auto border rounded-xl">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Active</TableHead>
+                          <TableHead>Key</TableHead>
+                          <TableHead>Component Label</TableHead>
+                          <TableHead>Category</TableHead>
+                          <TableHead>Max Marks</TableHead>
+                          <TableHead>Weight %</TableHead>
+                          <TableHead>Source</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {bpComponents.map((comp, idx) => (
+                          <TableRow key={comp.component_key}>
+                            <TableCell>
+                              <Switch
+                                checked={comp.is_active}
+                                disabled={!canConfigureBlueprint}
+                                onCheckedChange={(checked) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) => (i === idx ? { ...c, is_active: checked } : c)),
+                                  )
+                                }
+                              />
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">{comp.component_key}</TableCell>
+                            <TableCell>
+                              <Input
+                                value={comp.label}
+                                disabled={!canConfigureBlueprint}
+                                className="h-8 text-xs min-w-[150px]"
+                                onChange={(e) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) => (i === idx ? { ...c, label: e.target.value } : c)),
+                                  )
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select
+                                value={comp.category}
+                                disabled={!canConfigureBlueprint}
+                                onValueChange={(val) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx ? { ...c, category: val as AssessmentCategory } : c,
+                                    ),
+                                  )
+                                }
+                              >
+                                <SelectTrigger className="h-8 text-xs min-w-[160px]">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {Object.entries(ASSESSMENT_CATEGORY_LABELS).map(([k, lbl]) => (
+                                    <SelectItem key={k} value={k}>
+                                      {lbl}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={1000}
+                                value={comp.max_marks}
+                                disabled={!canConfigureBlueprint}
+                                className="h-8 w-20 text-xs"
+                                onChange={(e) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx ? { ...c, max_marks: Number(e.target.value) } : c,
+                                    ),
+                                  )
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input
+                                type="number"
+                                min={0}
+                                max={100}
+                                value={comp.weight_percentage}
+                                disabled={!canConfigureBlueprint}
+                                className="h-8 w-20 text-xs"
+                                onChange={(e) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx
+                                        ? { ...c, weight_percentage: Number(e.target.value) }
+                                        : c,
+                                    ),
+                                  )
+                                }
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select
+                                value={comp.source_type}
+                                disabled={!canConfigureBlueprint}
+                                onValueChange={(val) =>
+                                  setBpComponents((prev) =>
+                                    prev.map((c, i) =>
+                                      i === idx ? { ...c, source_type: val as AssessmentSourceType } : c,
+                                    ),
+                                  )
+                                }
+                              >
+                                <SelectTrigger className="h-8 text-xs min-w-[130px]">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="manual">Manual Entry</SelectItem>
+                                  <SelectItem value="assignment_sync">Assignment Sync</SelectItem>
+                                  <SelectItem value="attendance_sync">Attendance Sync</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  {canConfigureBlueprint && (
+                    <div className="p-4 rounded-xl bg-muted/40 border border-border/50 space-y-3">
+                      <p className="text-xs font-semibold">Add Custom Curriculum Component</p>
+                      <div className="grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Key</Label>
+                          <Input
+                            placeholder="custom_viva"
+                            value={newCompKey}
+                            onChange={(e) => setNewCompKey(e.target.value)}
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Label</Label>
+                          <Input
+                            placeholder="Board Viva"
+                            value={newCompLabel}
+                            onChange={(e) => setNewCompLabel(e.target.value)}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Category</Label>
+                          <Select
+                            value={newCompCategory}
+                            onValueChange={(v) => setNewCompCategory(v as AssessmentCategory)}
+                          >
+                            <SelectTrigger className="h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {Object.entries(ASSESSMENT_CATEGORY_LABELS).map(([k, lbl]) => (
+                                <SelectItem key={k} value={k}>
+                                  {lbl}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Max</Label>
+                          <Input
+                            type="number"
+                            value={newCompMax}
+                            onChange={(e) => setNewCompMax(e.target.value)}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <div className="space-y-1">
+                          <Label className="text-[11px]">Weight %</Label>
+                          <Input
+                            type="number"
+                            value={newCompWeight}
+                            onChange={(e) => setNewCompWeight(e.target.value)}
+                            className="h-8 text-xs"
+                          />
+                        </div>
+                        <Button size="sm" variant="outline" onClick={handleAddBlueprintComponent}>
+                          <Plus className="w-4 h-4 mr-1" />
+                          Add
+                        </Button>
+                      </div>
+
+                      <div className="flex justify-end pt-2">
+                        <Button onClick={handleSaveBlueprint} disabled={savingBlueprint}>
+                          {savingBlueprint ? (
+                            <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />
+                          ) : (
+                            <Save className="w-4 h-4 mr-1.5" />
+                          )}
+                          Save Blueprint
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Audit History Tab */}
+            <TabsContent value="audit">
+              <Card className="glass-card">
+                <CardHeader>
+                  <CardTitle className="text-base">Immutable Assessment Audit History</CardTitle>
+                  <CardDescription>
+                    Complete audit trail of mark creations, edits, corrections, assignment syncs, and status transitions.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {auditLogs.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-muted-foreground">
+                      No assessment audit logs recorded for this sheet yet.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Timestamp</TableHead>
+                            <TableHead>Actor</TableHead>
+                            <TableHead>Action</TableHead>
+                            <TableHead>Status Transition</TableHead>
+                            <TableHead>Reason / Notes</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {auditLogs.map((log) => (
+                            <TableRow key={log.id}>
+                              <TableCell className="text-xs whitespace-nowrap font-mono">
+                                {new Date(log.changed_at).toLocaleString()}
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                <span className="font-medium">{log.actor_name || 'System'}</span>
+                                {log.actor_role && (
+                                  <Badge variant="outline" className="ml-1.5 text-[10px]">
+                                    {log.actor_role}
+                                  </Badge>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <Badge variant="secondary" className="text-[10px] uppercase">
+                                  {log.action.replace(/_/g, ' ')}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-xs">
+                                {log.previous_status || log.new_status
+                                  ? `${log.previous_status || '—'} → ${log.new_status || '—'}`
+                                  : 'Marks values updated'}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">
+                                {log.reason || '—'}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        )}
+      </div>
+    </DashboardLayout>
   );
 };
 

@@ -43,6 +43,12 @@ const eventNameLabels: Record<string, string> = {
   login: 'Sign In',
   logout: 'Sign Out',
   'role-change': 'Role Modified',
+  'resolve-role-conflict': 'Role Conflict Resolved',
+  'account-suspend': 'Account Suspended',
+  'permissions-revoke': 'Permissions Revoked',
+  'account-reactivate': 'Account Reactivated',
+  'legacy-mapping-review': 'Legacy Mapping Reviewed',
+  'settings-update': 'Settings Updated',
 };
 
 const actionColors: Record<string, string> = {

@@ -1,6 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,14 +13,36 @@ import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
 import { useSubjects, Subject } from '@/hooks/useSubjects';
 import { useAuth } from '@/hooks/useAuth';
+import { useProfile } from '@/hooks/useProfile';
+import { useUserRole } from '@/hooks/useUserRole';
+import { useTechnologies } from '@/hooks/useTechnologies';
+import { resolveDepartmentCode } from '@/lib/hod-portal-utils';
 import TechnologySelector from '@/components/TechnologySelector';
 import { Plus, Edit2, Trash2, BookOpen, ArrowLeft } from 'lucide-react';
 
 const SubjectManagement = () => {
   const navigate = useNavigate();
-  const { user, signOut } = useAuth();
+  const { user } = useAuth();
+  const { teacherDetails } = useProfile();
+  const { role, isAdmin } = useUserRole(user?.id);
+  const isHod = role === 'hod';
+  const { technologies } = useTechnologies();
+  const hodTechCode = useMemo(
+    () =>
+      isHod
+        ? resolveDepartmentCode(teacherDetails?.department_code, teacherDetails?.department, technologies)
+        : '',
+    [isHod, teacherDetails?.department_code, teacherDetails?.department, technologies],
+  );
   const { toast } = useToast();
   const [selectedTechnology, setSelectedTechnology] = useState('Computer Science and Technology');
+
+  useEffect(() => {
+    if (isHod && hodTechCode) {
+      setSelectedTechnology(hodTechCode);
+    }
+  }, [isHod, hodTechCode]);
+
   const { subjects, loading, addSubject, updateSubject, deleteSubject, getSubjectsBySemester, refetch } = useSubjects(undefined, selectedTechnology);
   
   const [selectedSemester, setSelectedSemester] = useState('1');
@@ -151,14 +173,12 @@ const SubjectManagement = () => {
   const subjectsBySemester = getSubjectsBySemester();
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header userName={user?.email?.split('@')[0]} userRole="teacher" onLogout={signOut} />
-      
-      <div className="container mx-auto px-4 py-6 max-w-7xl">
+    <DashboardLayout>
+      <div>
         {/* Back button */}
         <Button 
           variant="ghost" 
-          onClick={() => navigate('/teacher')}
+          onClick={() => navigate(isAdmin ? '/admin' : isHod ? '/hod' : '/teacher')}
           className="mb-6"
         >
           <ArrowLeft className="w-4 h-4 mr-2" />
@@ -169,11 +189,16 @@ const SubjectManagement = () => {
           <div>
             <h1 className="text-2xl font-bold text-foreground flex items-center gap-2">
               <BookOpen className="w-7 h-7 text-primary" />
-              Curriculum & Course Management
+              Curriculum & Course Catalog
             </h1>
-            <p className="text-muted-foreground text-sm">Manage BTEB Diploma curricula, course codes, and credit hours</p>
+            <p className="text-muted-foreground text-sm">
+              {isAdmin
+                ? 'Manage BTEB Diploma curricula, course codes, and credit hours'
+                : 'View department BTEB curriculum subjects, course codes, and credit distribution'}
+            </p>
           </div>
           
+          {isAdmin && (
           <Dialog open={isAddDialogOpen} onOpenChange={(open) => {
             setIsAddDialogOpen(open);
             if (!open) resetForm();
@@ -290,18 +315,25 @@ const SubjectManagement = () => {
               </form>
             </DialogContent>
           </Dialog>
+          )}
         </div>
 
         {/* Technology Selector */}
         <div className="glass-card p-4 mb-6 rounded-2xl border border-border/60">
           <Label className="mb-2 block text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Select Technology Curriculum
+            {isHod ? 'Department Curriculum (Locked to Assigned Department)' : 'Select Technology Curriculum'}
           </Label>
-          <TechnologySelector 
-            value={selectedTechnology} 
-            onChange={setSelectedTechnology}
-            className="max-w-md"
-          />
+          {isHod && hodTechCode ? (
+            <div className="max-w-md px-3 py-2 rounded-md border bg-muted text-sm font-medium">
+              {technologies.find((t) => t.code === hodTechCode)?.name || `Technology ${hodTechCode}`} ({hodTechCode})
+            </div>
+          ) : (
+            <TechnologySelector 
+              value={selectedTechnology} 
+              onChange={setSelectedTechnology}
+              className="max-w-md"
+            />
+          )}
         </div>
 
         {/* Semester Tabs */}
@@ -341,7 +373,7 @@ const SubjectManagement = () => {
                           <TableHead>Course Title</TableHead>
                           <TableHead className="w-32">Type</TableHead>
                           <TableHead className="w-32 text-center">Credit (T-P-C)</TableHead>
-                          <TableHead className="w-24 text-right">Actions</TableHead>
+                          {isAdmin && <TableHead className="w-24 text-right">Actions</TableHead>}
                         </TableRow>
                       </TableHeader>
                       <TableBody>
@@ -360,6 +392,7 @@ const SubjectManagement = () => {
                             <TableCell className="text-center font-mono">
                               {subject.credit_theory}-{subject.credit_practical}-{subject.credit_total}
                             </TableCell>
+                            {isAdmin && (
                             <TableCell className="text-right">
                               <div className="flex justify-end gap-1">
                                 <Button 
@@ -379,6 +412,7 @@ const SubjectManagement = () => {
                                 </Button>
                               </div>
                             </TableCell>
+                            )}
                           </TableRow>
                         ))}
                       </TableBody>
@@ -387,16 +421,18 @@ const SubjectManagement = () => {
                     <div className="text-center py-12 text-muted-foreground">
                       <BookOpen className="w-12 h-12 mx-auto mb-3 opacity-30" />
                       <p className="text-sm font-medium">No courses defined for Semester {s}</p>
-                      <Button 
-                        variant="link" 
-                        onClick={() => {
-                          setFormData({ ...formData, semester: s });
-                          setIsAddDialogOpen(true);
-                        }}
-                        className="mt-2 text-xs"
-                      >
-                        + Add course to Semester {s}
-                      </Button>
+                      {isAdmin && (
+                        <Button 
+                          variant="link" 
+                          onClick={() => {
+                            setFormData({ ...formData, semester: s });
+                            setIsAddDialogOpen(true);
+                          }}
+                          className="mt-2 text-xs"
+                        >
+                          + Add course to Semester {s}
+                        </Button>
+                      )}
                     </div>
                   )}
                 </CardContent>
@@ -405,7 +441,7 @@ const SubjectManagement = () => {
           ))}
         </Tabs>
       </div>
-    </div>
+    </DashboardLayout>
   );
 };
 

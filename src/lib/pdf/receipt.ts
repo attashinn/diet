@@ -1,10 +1,18 @@
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { formatBDT, takaInWords, toBengaliNumber, CATEGORY_LABEL_BN, PAYMENT_METHODS } from '@/lib/fees/calc';
+import { formatBDT, takaInWords, CATEGORY_LABEL_BN, PAYMENT_METHODS } from '@/lib/fees/calc';
+
+export const DIET_BANK_INFO = {
+  instituteName: 'Daffodil Institute of Engineering & Technology (DIET)',
+  instituteCode: '50243',
+  accountName: 'Daffodil Institute of Engineering & Technology',
+  accountNumber: '62836000053',
+  website: 'www.diet.ac',
+};
 
 export interface ReceiptInput {
   receiptNumber: string;
-  paymentDate: string;            // ISO
+  paymentDate: string; // ISO
   student: {
     full_name: string;
     roll_number: string;
@@ -23,6 +31,8 @@ export interface ReceiptInput {
   notes?: string;
   collectedBy?: string;
   instituteName?: string;
+  status?: 'posted' | 'reversed';
+  reversalReason?: string | null;
 }
 
 export function generateReceiptPdf(input: ReceiptInput): jsPDF {
@@ -31,19 +41,33 @@ export function generateReceiptPdf(input: ReceiptInput): jsPDF {
   const margin = 28;
 
   // Header
-  doc.setFontSize(14);
+  doc.setFontSize(13);
   doc.setFont('helvetica', 'bold');
-  doc.text(input.instituteName || 'Daffodil Institute of Engineering & Technology', pageWidth / 2, margin + 4, { align: 'center' });
-  doc.setFontSize(10);
+  doc.text(input.instituteName || DIET_BANK_INFO.instituteName, pageWidth / 2, margin + 4, { align: 'center' });
+  doc.setFontSize(8.5);
   doc.setFont('helvetica', 'normal');
-  doc.text('Official Fee Collection Receipt', pageWidth / 2, margin + 22, { align: 'center' });
+  doc.text(
+    `Institute Code: ${DIET_BANK_INFO.instituteCode}  |  Bank A/C: ${DIET_BANK_INFO.accountNumber}  |  ${DIET_BANK_INFO.website}`,
+    pageWidth / 2,
+    margin + 18,
+    { align: 'center' }
+  );
+  doc.setFontSize(9.5);
+  doc.setFont('helvetica', 'bold');
+  doc.text(
+    input.status === 'reversed' ? 'REVERSED / VOIDED FEE RECEIPT' : 'Official Fee Collection Receipt',
+    pageWidth / 2,
+    margin + 32,
+    { align: 'center' }
+  );
 
   doc.setLineWidth(0.5);
-  doc.line(margin, margin + 30, pageWidth - margin, margin + 30);
+  doc.line(margin, margin + 39, pageWidth - margin, margin + 39);
 
   // Meta
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  const metaY = margin + 46;
+  const metaY = margin + 54;
   doc.text(`Receipt #: ${input.receiptNumber}`, margin, metaY);
   doc.text(`Date: ${new Date(input.paymentDate).toLocaleDateString('en-GB')}`, pageWidth - margin, metaY, { align: 'right' });
 
@@ -52,7 +76,7 @@ export function generateReceiptPdf(input: ReceiptInput): jsPDF {
   doc.setFont('helvetica', 'bold');
   doc.text('Student:', margin, y);
   doc.setFont('helvetica', 'normal');
-  doc.text(input.student.full_name, margin + 60, y);
+  doc.text(input.student.full_name, margin + 56, y);
 
   y += 14;
   doc.text(`Roll: ${input.student.roll_number}`, margin, y);
@@ -92,11 +116,23 @@ export function generateReceiptPdf(input: ReceiptInput): jsPDF {
   doc.text(`Payment method: ${methodLabel}`, margin, afterY);
   if (input.transactionId) doc.text(`Txn ID: ${input.transactionId}`, pageWidth - margin, afterY, { align: 'right' });
   afterY += 14;
-  if (input.bankName) { doc.text(`Bank: ${input.bankName}`, margin, afterY); afterY += 14; }
+  if (input.bankName) {
+    doc.text(`Bank: ${input.bankName}`, margin, afterY);
+    afterY += 14;
+  } else {
+    doc.text(`Deposit A/C: ${DIET_BANK_INFO.accountName} (${DIET_BANK_INFO.accountNumber})`, margin, afterY);
+    afterY += 14;
+  }
   if (input.notes) { doc.text(`Note: ${input.notes}`, margin, afterY); afterY += 14; }
+  if (input.status === 'reversed') {
+    doc.setFont('helvetica', 'bold');
+    doc.text(`STATUS: REVERSED (${input.reversalReason || 'Administrative reversal'})`, margin, afterY);
+    doc.setFont('helvetica', 'normal');
+    afterY += 14;
+  }
 
   // Signature
-  afterY += 30;
+  afterY += 28;
   doc.line(margin, afterY, margin + 120, afterY);
   doc.line(pageWidth - margin - 120, afterY, pageWidth - margin, afterY);
   doc.text(input.collectedBy || 'Accounts Officer', margin, afterY + 12);

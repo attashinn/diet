@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth, DemoRole } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
+import { requestNeonPasswordReset } from '@/lib/neon-admin';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -18,7 +19,7 @@ type AuthView = 'auth' | 'forgot-password' | 'reset-password';
 const Auth = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { user, signIn, signUp, signInWithDemo, loading } = useAuth();
+  const { user, signIn, signUp, signOut, signInWithDemo, loading } = useAuth();
   const { toast } = useToast();
   
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -46,44 +47,77 @@ const Auth = () => {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [passwordResetSuccess, setPasswordResetSuccess] = useState(false);
 
-  // Check for password reset token in URL
+  // Check for password reset token or requested portal in URL
+  const resetToken = searchParams.get('token');
+  const requestedPortal = searchParams.get('portal');
+  const portalLabelMap: Record<string, string> = {
+    student: 'Student Portal',
+    teacher: 'Faculty Portal',
+    admin: 'Admin Dashboard',
+    accountant: 'Accounts Portal',
+    hod: 'HOD Portal',
+  };
+  const requestedPortalLabel = requestedPortal ? portalLabelMap[requestedPortal] : undefined;
   useEffect(() => {
     const accessToken = searchParams.get('access_token');
     const type = searchParams.get('type');
     
-    if (type === 'recovery' || accessToken) {
+    if (type === 'recovery' || accessToken || resetToken) {
       setView('reset-password');
     }
-  }, [searchParams]);
+  }, [searchParams, resetToken]);
 
-  const navigateToRoleDashboard = async (userId?: string, userEmail?: string) => {
+  const navigateToRoleDashboard = async (userId?: string, _userEmail?: string) => {
     let userRole = '';
     if (userId) {
-      try {
-        const { data } = await supabase.rpc('get_user_role', { _user_id: userId });
-        if (data) userRole = data as string;
-      } catch {}
-      if (!userRole) {
-        try {
-          const { data } = await supabase.from('profiles').select('role').eq('user_id', userId).single();
-          if (data?.role) userRole = data.role;
-        } catch {}
+      const [profRes, roleRes] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('account_status, suspension_reason, revocation_reason')
+          .eq('user_id', userId)
+          .maybeSingle(),
+        supabase.rpc('get_user_role', { _user_id: userId }),
+      ]);
+
+      const prof = profRes.data;
+      if (prof?.account_status === 'suspended' || prof?.account_status === 'revoked') {
+        await signOut();
+        toast({
+          title: prof.account_status === 'suspended' ? 'Account Suspended' : 'Access Revoked',
+          description:
+            prof.account_status === 'suspended'
+              ? prof.suspension_reason || 'Your account is currently suspended. Contact an administrator.'
+              : prof.revocation_reason || 'Your portal permissions have been revoked. Contact an administrator.',
+          variant: 'destructive',
+        });
+        return;
       }
-    }
-    
-    if (!userRole && userEmail) {
-      if (userEmail.includes('teacher')) userRole = 'teacher';
-      else if (userEmail.includes('student')) userRole = 'student';
-      else if (userEmail.includes('account')) userRole = 'accountant';
-      else if (userEmail.includes('admin')) userRole = 'admin';
+
+      if (!roleRes.error && roleRes.data) {
+        userRole = roleRes.data as string;
+      }
     }
 
     if (userRole === 'admin') navigate('/admin');
+    else if (userRole === 'hod') navigate('/hod');
     else if (userRole === 'teacher') navigate('/teacher');
     else if (userRole === 'student') navigate('/student');
     else if (userRole === 'accountant') navigate('/accounts');
-    else navigate('/');
+    else {
+      toast({
+        title: 'No Active Role Assigned',
+        description: 'Contact an administrator to activate your portal access.',
+        variant: 'destructive',
+      });
+    }
   };
+
+  useEffect(() => {
+    if (!loading && user?.id && searchParams.get('oauth') === '1') {
+      void navigateToRoleDashboard(user.id, user.email);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, user?.id, searchParams]);
 
   const validateEmail = (email: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -210,16 +244,12 @@ const Auth = () => {
     
     try {
       const redirectUrl = `${window.location.origin}/auth`;
-      const { error } = await supabase.auth.resetPasswordForEmail(forgotEmail, {
-        redirectTo: redirectUrl
-      });
-
-      if (error) throw error;
+      await requestNeonPasswordReset(forgotEmail, redirectUrl);
       
       setResetEmailSent(true);
       toast({
         title: "Email Sent",
-        description: "A password reset link has been dispatched to your email.",
+        description: "If an account matches this email, a password reset link has been dispatched.",
       });
     } catch (err: any) {
       toast({
@@ -256,11 +286,27 @@ const Auth = () => {
     setIsSubmitting(true);
     
     try {
-      const { error } = await supabase.auth.updateUser({
-        password: newPassword
+      const neonAuthUrl =
+        import.meta.env.VITE_NEON_AUTH_BASE_URL ||
+        'https://ep-delicate-dream-bd7f4frb.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth';
+
+      if (!resetToken) {
+        throw new Error('Missing or expired password reset token. Please request a new reset link.');
+      }
+
+      const res = await fetch(`${neonAuthUrl}/reset-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: window.location.origin,
+        },
+        body: JSON.stringify({ newPassword, token: resetToken }),
       });
 
-      if (error) throw error;
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.message || data?.error || 'Failed to update password.');
+      }
       
       setPasswordResetSuccess(true);
       toast({
@@ -285,15 +331,26 @@ const Auth = () => {
   const handleGoogleLogin = async () => {
     setIsGoogleLoading(true);
     try {
-      const redirectUrl = `${window.location.origin}/`;
-      const { error } = await supabase.auth.signInWithOAuth({
-        provider: 'google',
-        options: {
-          redirectTo: redirectUrl
-        }
+      const neonAuthUrl =
+        import.meta.env.VITE_NEON_AUTH_BASE_URL ||
+        'https://ep-delicate-dream-bd7f4frb.neonauth.c-8.us-east-2.aws.neon.tech/neondb/auth';
+      const redirectUrl = `${window.location.origin}/auth?oauth=1`;
+      const res = await fetch(`${neonAuthUrl}/sign-in/social`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: window.location.origin,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ provider: 'google', callbackURL: redirectUrl }),
       });
 
-      if (error) throw error;
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.url) {
+        throw new Error(data?.message || data?.error || 'Failed to initiate Google sign in.');
+      }
+
+      window.location.href = data.url;
     } catch (err: any) {
       toast({
         title: "Google Sign In Failed",
@@ -536,28 +593,49 @@ const Auth = () => {
 
   return (
     <div className="min-h-screen bg-background relative overflow-hidden flex items-center justify-center p-4">
-      {/* Background decoration */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-40 -right-40 w-80 h-80 rounded-full bg-primary/5 blur-3xl" />
-        <div className="absolute -bottom-40 -left-40 w-80 h-80 rounded-full bg-secondary/10 blur-3xl" />
-      </div>
+      {/* Architectural grid + subtle spotlight */}
+      <div
+        className="absolute inset-0 pointer-events-none opacity-[0.4] dark:opacity-[0.16]"
+        style={{
+          backgroundImage:
+            "linear-gradient(hsl(var(--border)) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--border)) 1px, transparent 1px)",
+          backgroundSize: "56px 56px",
+          maskImage: "radial-gradient(ellipse 70% 60% at 50% 40%, black 30%, transparent 100%)",
+        }}
+      />
 
-      <Card className="w-full max-w-md relative z-10 glass-card">
-        <CardHeader className="text-center space-y-4">
+      <Card className="w-full max-w-md relative z-10 surface-card shadow-elevated animate-scale-in">
+        <div className="px-6 pt-4">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to DIET Website</span>
+          </Link>
+        </div>
+        <CardHeader className="text-center space-y-3 pb-4 pt-3">
           <div className="mx-auto">
             <img 
               src={dietLogo} 
               alt="Daffodil Institute Logo" 
-              className="w-20 h-20 object-contain mx-auto"
+              className="w-12 h-12 rounded-xl object-cover mx-auto ring-1 ring-border/80 shadow-sm"
             />
           </div>
           <div>
-            <CardTitle className="text-xl font-bold text-foreground">
-              Daffodil Institute
+            <CardTitle className="text-xl font-semibold tracking-tight text-foreground">
+              DIET Academic OS
             </CardTitle>
-            <CardDescription className="text-muted-foreground text-xs">
-              Academic Assessment & Management System
+            <CardDescription className="text-muted-foreground text-xs mt-1">
+              {requestedPortalLabel
+                ? `Sign in to access the ${requestedPortalLabel}`
+                : 'Sign in to access your institution workspace'}
             </CardDescription>
+            {requestedPortalLabel && (
+              <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-primary/10 border border-primary/20 px-2.5 py-0.5 text-[11px] font-medium text-primary">
+                <span>Requested: {requestedPortalLabel}</span>
+              </div>
+            )}
           </div>
         </CardHeader>
         
@@ -580,9 +658,7 @@ const Auth = () => {
                   size="sm"
                   className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10"
                   onClick={async () => {
-                    localStorage.removeItem('neon_auth_jwt');
-                    localStorage.removeItem('neon_auth_user');
-                    localStorage.removeItem('demo_user_session');
+                    await signOut();
                     window.location.reload();
                   }}
                 >
@@ -692,50 +768,51 @@ const Auth = () => {
                 </Button>
 
                 <div className="mt-6 pt-4 border-t border-border/60">
-                  <p className="text-xs text-center text-muted-foreground font-medium mb-3">
-                    🚀 1-Click Instant Demo Access (No Password Required):
+                  <p className="text-[11px] uppercase tracking-[0.05em] text-center text-muted-foreground font-medium mb-3">
+                    Quick Portal Access
                   </p>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="outline"
                       size="sm"
-                      className="text-xs h-9 bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-300 border border-purple-500/20 font-medium"
+                      className="text-xs h-8 font-medium hover:border-primary/40 hover:bg-primary/[0.06] hover:text-primary"
                       onClick={() => handleDemoLogin('admin')}
                     >
-                      <ShieldCheck className="w-3.5 h-3.5 mr-1" /> Admin
+                      <ShieldCheck className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                      Admin
                     </Button>
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="outline"
                       size="sm"
-                      className="text-xs h-9 bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-300 border border-blue-500/20 font-medium"
+                      className="text-xs h-8 font-medium hover:border-primary/40 hover:bg-primary/[0.06] hover:text-primary"
                       onClick={() => handleDemoLogin('teacher')}
                     >
-                      <Users className="w-3.5 h-3.5 mr-1" /> Teacher
+                      <Users className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                      Faculty
                     </Button>
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="outline"
                       size="sm"
-                      className="text-xs h-9 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/20 font-medium"
+                      className="text-xs h-8 font-medium hover:border-primary/40 hover:bg-primary/[0.06] hover:text-primary"
                       onClick={() => handleDemoLogin('student')}
                     >
-                      <GraduationCap className="w-3.5 h-3.5 mr-1" /> Student
+                      <GraduationCap className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                      Student
                     </Button>
                     <Button
                       type="button"
-                      variant="secondary"
+                      variant="outline"
                       size="sm"
-                      className="text-xs h-9 bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/20 font-medium"
+                      className="text-xs h-8 font-medium hover:border-primary/40 hover:bg-primary/[0.06] hover:text-primary"
                       onClick={() => handleDemoLogin('accountant')}
                     >
-                      <DollarSign className="w-3.5 h-3.5 mr-1" /> Accounts
+                      <DollarSign className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                      Accounts
                     </Button>
                   </div>
-                  <p className="text-[11px] text-center text-muted-foreground/80 mt-2">
-                    Or sign in with any email (e.g. <span className="font-mono">admin@test.com</span> / <span className="font-mono">123456</span>)
-                  </p>
                 </div>
               </form>
             </TabsContent>

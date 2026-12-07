@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, Bell, BellOff, Volume2, VolumeX, Clock, CreditCard, BookOpen, AlertTriangle, Check, Send, Rocket, Loader2, Moon, Sun } from "lucide-react";
-import Header from "@/components/Header";
+import DashboardLayout from "@/components/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
@@ -159,10 +159,8 @@ const NotificationSettings = () => {
   const noneEnabled = notificationTypes.every(nt => !isTypeEnabled(nt.type));
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header userName={userName} onLogout={handleLogout} />
-
-      <main className="container mx-auto px-4 py-8 max-w-2xl">
+    <DashboardLayout>
+      <div className="max-w-2xl mx-auto">
         {/* Back Button */}
         <Button 
           variant="ghost" 
@@ -490,8 +488,8 @@ const NotificationSettings = () => {
             💡 Notification preferences are saved automatically and synced locally in this browser.
           </p>
         </div>
-      </main>
-    </div>
+      </div>
+    </DashboardLayout>
   );
 };
 

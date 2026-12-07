@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
+  ArrowLeft,
   User, 
   Mail, 
   Phone, 
@@ -17,7 +18,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
 import { useUserRole } from '@/hooks/useUserRole';
 import { supabase } from '@/integrations/supabase/client';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -31,7 +32,16 @@ import { toast } from 'sonner';
 const Profile = () => {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
-  const { profile, teacherDetails, studentDetails, avatarUrl, loading: profileLoading, updateProfile, uploadAvatar } = useProfile();
+  const {
+    profile,
+    teacherDetails,
+    studentDetails,
+    studentEnrollment,
+    avatarUrl,
+    loading: profileLoading,
+    updateProfile,
+    uploadAvatar,
+  } = useProfile();
   const { role } = useUserRole(user?.id);
 
   // Profile form state
@@ -171,6 +181,7 @@ const Profile = () => {
     const roleLabels: Record<string, string> = {
       admin: 'Administrator',
       teacher: 'Teacher / Faculty',
+      hod: 'Department Head (HOD)',
       student: 'Student',
       accountant: 'Accountant'
     };
@@ -178,6 +189,7 @@ const Profile = () => {
     const roleColors: Record<string, string> = {
       admin: 'bg-destructive text-destructive-foreground',
       teacher: 'bg-primary text-primary-foreground',
+      hod: 'bg-primary text-primary-foreground',
       student: 'bg-secondary text-secondary-foreground',
       accountant: 'bg-warning text-warning-foreground'
     };
@@ -189,11 +201,27 @@ const Profile = () => {
     );
   };
 
+  const portalHome =
+    role === 'student'
+      ? '/student'
+      : role === 'admin'
+      ? '/admin'
+      : role === 'accountant'
+      ? '/accounts'
+      : '/teacher';
+
   return (
-    <div className="min-h-screen bg-background">
-      <Header />
-      
-      <main className="container mx-auto py-8 px-4 max-w-3xl">
+    <DashboardLayout>
+      <div className="max-w-3xl mx-auto">
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mb-3 -ml-2"
+          onClick={() => navigate(portalHome)}
+        >
+          <ArrowLeft className="w-4 h-4 mr-1.5" />
+          Back to Dashboard
+        </Button>
         <h1 className="text-3xl font-bold mb-8">Profile & Settings</h1>
 
         {/* Profile Info Card */}
@@ -316,24 +344,70 @@ const Profile = () => {
               )}
 
               {studentDetails && (
-                <div className="p-4 bg-muted rounded-lg space-y-2">
-                  <h4 className="font-medium text-sm text-muted-foreground">Student Academic Record</h4>
-                  <div className="grid grid-cols-2 gap-4 text-sm">
+                <div className="p-4 bg-muted rounded-lg space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="font-medium text-sm text-muted-foreground">Student Academic Record</h4>
+                    {studentEnrollment?.enrollmentStatus && (
+                      <Badge variant="outline" className="capitalize text-xs">
+                        {studentEnrollment.enrollmentStatus}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                     <div>
                       <span className="text-muted-foreground">Roll Number:</span>
-                      <span className="ml-2 font-medium">{studentDetails.roll_number}</span>
+                      <span className="ml-2 font-medium font-mono">{studentDetails.roll_number}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground">Registration No:</span>
-                      <span className="ml-2 font-medium">{studentDetails.registration_number || 'N/A'}</span>
-                    </div>
-                    <div>
-                      <span className="text-muted-foreground">Semester:</span>
-                      <span className="ml-2 font-medium">Semester {studentDetails.semester}</span>
+                      <span className="ml-2 font-medium font-mono">{studentDetails.registration_number || 'N/A'}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground">Technology:</span>
-                      <span className="ml-2 font-medium">{studentDetails.technology || 'N/A'}</span>
+                      <span className="ml-2 font-medium">
+                        {studentEnrollment?.technologyName
+                          ? `${studentEnrollment.technologyName} (${studentEnrollment.technologyCode})`
+                          : studentDetails.technology || 'N/A'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Current Semester:</span>
+                      <span className="ml-2 font-medium">
+                        Semester {studentEnrollment?.semester ?? studentDetails.semester}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Session:</span>
+                      <span className="ml-2 font-medium">{studentEnrollment?.sessionName || 'N/A'}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Batch & Section:</span>
+                      <span className="ml-2 font-medium">
+                        {studentEnrollment?.batchCode || studentDetails.batch || 'N/A'}
+                        {studentEnrollment?.sectionName ? ` • Section ${studentEnrollment.sectionName}` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Diploma ID:</span>
+                      <span className="ml-2 font-medium font-mono">
+                        {studentDetails.student_id_diploma || studentDetails.diploma_registration || 'N/A'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Admission GPA:</span>
+                      <span className="ml-2 font-medium">
+                        {studentDetails.admission_gpa !== null && studentDetails.admission_gpa !== undefined
+                          ? Number(studentDetails.admission_gpa).toFixed(2)
+                          : 'N/A'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Guardian:</span>
+                      <span className="ml-2 font-medium">{studentDetails.guardian_name || 'N/A'}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Guardian Contact:</span>
+                      <span className="ml-2 font-medium font-mono">{studentDetails.guardian_phone || 'N/A'}</span>
                     </div>
                   </div>
                 </div>
@@ -461,8 +535,8 @@ const Profile = () => {
             </Button>
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+    </DashboardLayout>
   );
 };
 

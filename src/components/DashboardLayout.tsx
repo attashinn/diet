@@ -16,7 +16,16 @@ const DashboardLayout = ({ children }: DashboardLayoutProps) => {
   const { user, signOut, loading: authLoading } = useAuth();
   const { profile, loading: profileLoading } = useProfile();
   const { role: fetchedRole, loading: roleLoading } = useUserRole(user?.id);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem('diet.sidebarCollapsed') === 'true';
+  });
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const handleCollapsedChange = (next: boolean) => {
+    setSidebarCollapsed(next);
+    localStorage.setItem('diet.sidebarCollapsed', String(next));
+  };
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -29,10 +38,17 @@ const DashboardLayout = ({ children }: DashboardLayoutProps) => {
     navigate('/auth');
   };
 
+  if (!authLoading && !user) {
+    return null;
+  }
+
   if (authLoading || profileLoading || roleLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
-        <div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full"></div>
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+          <p className="text-xs font-medium text-muted-foreground">Loading workspace...</p>
+        </div>
       </div>
     );
   }
@@ -41,19 +57,31 @@ const DashboardLayout = ({ children }: DashboardLayoutProps) => {
   const userName = profile?.full_name || user?.email?.split('@')[0] || 'User';
 
   return (
-    <div className="min-h-screen bg-background">
-      <Sidebar 
-        userRole={userRole} 
+    <div className="min-h-screen w-full bg-background flex flex-col overflow-x-clip">
+      <Sidebar
+        userRole={userRole}
         userName={userName}
         onLogout={handleLogout}
+        collapsed={sidebarCollapsed}
+        onCollapsedChange={handleCollapsedChange}
+        mobileOpen={mobileOpen}
+        onMobileOpenChange={setMobileOpen}
       />
-      
-      <div className={cn(
-        "transition-all duration-300",
-        sidebarCollapsed ? "ml-[70px]" : "ml-[260px]"
-      )}>
-        <Header userName={userName} userRole={userRole} onLogout={handleLogout} />
-        <main className="container mx-auto px-4 py-6">
+
+      <div
+        className={cn(
+          'flex-1 w-full min-w-0 max-w-full flex flex-col overflow-x-clip transition-[padding-left] duration-200 ease-framer print:pl-0',
+          sidebarCollapsed ? 'lg:pl-[68px]' : 'lg:pl-[248px]'
+        )}
+      >
+        <Header
+          userName={userName}
+          userRole={userRole}
+          onLogout={handleLogout}
+          inShell
+          onOpenMobileMenu={() => setMobileOpen(true)}
+        />
+        <main className="flex-1 w-full min-w-0 max-w-[1440px] mx-auto px-4 sm:px-6 py-6 overflow-x-hidden print:p-0 print:max-w-none">
           {children}
         </main>
       </div>

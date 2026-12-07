@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from './useAuth';
 import { useNotificationSettings, NotificationType } from './useNotificationSettings';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
 
 export type { NotificationType };
 
@@ -54,6 +55,8 @@ const showBrowserNotification = (title: string, message: string, type: Notificat
       fee_reminder: '💰',
       result_published: '📊',
       attendance_alert: '⚠️',
+      assignment_alert: '📝',
+      material_published: '📖',
       general: '🔔'
     };
 
@@ -85,14 +88,15 @@ export const useNotifications = () => {
     }
   }, []);
 
-  const fetchNotifications = async () => {
+  const seenIdsRef = useRef<Set<string>>(new Set());
+
+  const fetchNotifications = useCallback(async () => {
     if (!user?.id) {
       setLoading(false);
       return;
     }
 
     try {
-      setLoading(true);
       const { data, error } = await supabase
         .from('notifications')
         .select('*')
@@ -103,6 +107,28 @@ export const useNotifications = () => {
       if (error) throw error;
 
       const typedData = (data || []) as NotificationItem[];
+      if (!isInitialFetch.current) {
+        for (const n of typedData) {
+          if (!seenIdsRef.current.has(n.id) && !n.is_read) {
+            const isEnabled = isTypeEnabled(n.type as NotificationType);
+            const isSilent = isSilentModeActive();
+            if (isEnabled && !isSilent) {
+              if (settings.soundEnabled) playNotificationSound();
+              if (settings.pushEnabled) {
+                showBrowserNotification(n.title, n.message, n.type as NotificationType);
+              }
+            }
+            if (isEnabled) {
+              toast({
+                title: n.title,
+                description: isSilent ? `${n.message} (Silent Mode)` : n.message,
+              });
+            }
+          }
+        }
+      }
+
+      seenIdsRef.current = new Set(typedData.map(n => n.id));
       setNotifications(typedData);
       setUnreadCount(typedData.filter(n => !n.is_read).length);
       isInitialFetch.current = false;
@@ -111,66 +137,18 @@ export const useNotifications = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [user?.id, isTypeEnabled, isSilentModeActive, settings.soundEnabled, settings.pushEnabled, toast]);
 
   useEffect(() => {
+    isInitialFetch.current = true;
+    seenIdsRef.current.clear();
     fetchNotifications();
+  }, [fetchNotifications]);
 
-    // Subscribe to realtime notifications
-    if (user?.id) {
-      const channel = supabase
-        .channel('notifications-realtime')
-        .on(
-          'postgres_changes',
-          {
-            event: 'INSERT',
-            schema: 'public',
-            table: 'notifications',
-            filter: `user_id=eq.${user.id}`
-          },
-          (payload) => {
-            const newNotification = payload.new as NotificationItem;
-            setNotifications(prev => [newNotification, ...prev]);
-            setUnreadCount(prev => prev + 1);
-            
-            // Check if this notification type is enabled
-            const isEnabled = isTypeEnabled(newNotification.type as NotificationType);
-            
-            // Check if silent mode is active
-            const isSilent = isSilentModeActive();
-            
-            // Play sound for new notification (only after initial fetch and if enabled and not silent)
-            if (!isInitialFetch.current && isEnabled && !isSilent) {
-              if (settings.soundEnabled) {
-                playNotificationSound();
-              }
-              
-              // Show browser push notification if enabled
-              if (settings.pushEnabled) {
-                showBrowserNotification(
-                  newNotification.title, 
-                  newNotification.message,
-                  newNotification.type as NotificationType
-                );
-              }
-            }
-            
-            // Show toast for new notification (if type is enabled, regardless of silent mode)
-            if (isEnabled) {
-              toast({
-                title: newNotification.title,
-                description: isSilent ? `${newNotification.message} (🔇 Silent Mode)` : newNotification.message,
-              });
-            }
-          }
-        )
-        .subscribe();
-
-      return () => {
-        supabase.removeChannel(channel);
-      };
-    }
-  }, [user?.id]);
+  useLiveSync(['notifications'], fetchNotifications, {
+    intervalMs: 6000,
+    enabled: Boolean(user?.id),
+  });
 
   const markAsRead = async (notificationId: string) => {
     try {
@@ -268,6 +246,8 @@ export const useNotifications = () => {
       case 'fee_reminder': return '💰';
       case 'result_published': return '📊';
       case 'attendance_alert': return '⚠️';
+      case 'assignment_alert': return '📝';
+      case 'material_published': return '📖';
       default: return '🔔';
     }
   };
@@ -288,6 +268,14 @@ export const useNotifications = () => {
     attendance_alert: {
       title: '🧪 Test: Attendance Alert',
       message: 'This is a test attendance warning. Your class attendance is below the threshold.'
+    },
+    assignment_alert: {
+      title: '🧪 Test: Assignment Alert',
+      message: 'This is a test coursework reminder. A new assignment or grade update is available.'
+    },
+    material_published: {
+      title: '🧪 Test: Study Material Published',
+      message: 'This is a test study material alert. New lecture notes or lab manuals are available.'
     },
     general: {
       title: '🧪 Test: General Notification',
@@ -313,6 +301,7 @@ export const useNotifications = () => {
       return { error: error.message };
     }
 
+    emitSync('notifications');
     return { error: null };
   };
 

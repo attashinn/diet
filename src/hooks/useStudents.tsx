@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { useLiveSync } from '@/lib/realtime-sync';
 
 export interface Student {
   id: string;
@@ -12,6 +13,7 @@ export interface Student {
   guardian_phone: string | null;
   address: string | null;
   admission_gpa: number | null;
+  is_golden_a_plus?: boolean;
   student_id_diploma: string | null;
   student_contract: string | null;
   diploma_registration: string | null;
@@ -149,11 +151,11 @@ const normalizeTech = (tech?: string | null): string => {
 };
 
 export const useStudents = (technology?: string, semester?: number) => {
-  const [students, setStudents] = useState<Student[]>(DEFAULT_STUDENTS);
-  const [loading, setLoading] = useState(false);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchStudents = async () => {
+  const fetchStudents = useCallback(async () => {
     try {
       const techCode = normalizeTech(technology);
       let query = supabase
@@ -169,6 +171,7 @@ export const useStudents = (technology?: string, semester?: number) => {
           guardian_phone,
           address,
           admission_gpa,
+          is_golden_a_plus,
           student_id_diploma,
           student_contract,
           diploma_registration,
@@ -198,33 +201,21 @@ export const useStudents = (technology?: string, semester?: number) => {
       const { data, error: fetchError } = await query;
 
       if (fetchError) throw fetchError;
-      if (data && data.length > 0) {
-        setStudents(data as Student[]);
-      } else {
-        const filtered = DEFAULT_STUDENTS.filter(s => {
-          const semMatch = !semester || s.semester === semester;
-          const techMatch = !techCode || normalizeTech(s.technology) === techCode;
-          return semMatch && techMatch;
-        });
-        setStudents(filtered.length > 0 ? filtered : DEFAULT_STUDENTS);
-      }
+      setStudents((data || []) as Student[]);
+      setError(null);
     } catch (err: any) {
       setError(err.message);
-      const techCode = normalizeTech(technology);
-      const filtered = DEFAULT_STUDENTS.filter(s => {
-        const semMatch = !semester || s.semester === semester;
-        const techMatch = !techCode || normalizeTech(s.technology) === techCode;
-        return semMatch && techMatch;
-      });
-      setStudents(filtered.length > 0 ? filtered : DEFAULT_STUDENTS);
+      setStudents([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [technology, semester]);
 
   useEffect(() => {
     fetchStudents();
-  }, [technology, semester]);
+  }, [fetchStudents]);
+
+  useLiveSync(['students', 'recycle-bin', 'users'], fetchStudents);
 
   return {
     students,

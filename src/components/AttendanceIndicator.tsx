@@ -4,11 +4,19 @@ interface AttendanceIndicatorProps {
   percentage: number;
   showLabel?: boolean;
   size?: 'sm' | 'md' | 'lg';
+  minThreshold?: number;
+  warningThreshold?: number;
 }
 
-const AttendanceIndicator = ({ percentage, showLabel = true, size = 'md' }: AttendanceIndicatorProps) => {
-  const isEligible = percentage >= 80;
-  const isWarning = percentage >= 70 && percentage < 80;
+const AttendanceIndicator = ({
+  percentage,
+  showLabel = true,
+  size = 'md',
+  minThreshold = 80,
+  warningThreshold = 70,
+}: AttendanceIndicatorProps) => {
+  const isEligible = percentage >= minThreshold;
+  const isWarning = !isEligible && percentage >= warningThreshold;
 
   const getColor = () => {
     if (isEligible) return 'text-success';
@@ -32,7 +40,7 @@ const AttendanceIndicator = ({ percentage, showLabel = true, size = 'md' }: Atte
   const sizeClasses = {
     sm: 'px-2 py-1 text-xs gap-1',
     md: 'px-3 py-1.5 text-sm gap-1.5',
-    lg: 'px-4 py-2 text-base gap-2'
+    lg: 'px-4 py-2 text-base gap-2',
   };
 
   return (
@@ -40,9 +48,12 @@ const AttendanceIndicator = ({ percentage, showLabel = true, size = 'md' }: Atte
       {getIcon()}
       <span className="font-semibold">{percentage.toFixed(1)}%</span>
       {showLabel && (
-        <span className="ml-1">
-          {isEligible ? 'Eligible' : isWarning ? 'Warning' : 'Ineligible'}
-        </span>
+        <>
+          {' '}
+          <span className="ml-1">
+            {isEligible ? 'Eligible' : isWarning ? 'Warning' : `Below ${minThreshold}%`}
+          </span>
+        </>
       )}
     </div>
   );

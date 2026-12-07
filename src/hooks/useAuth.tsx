@@ -1,6 +1,6 @@
 import { useState, useEffect, createContext, useContext, ReactNode } from 'react';
 import { User, Session } from '@supabase/supabase-js';
-import { supabase } from '@/integrations/supabase/client';
+import { supabase, isJwtExpired, refreshNeonJwt } from '@/integrations/supabase/client';
 
 export type DemoRole = 'admin' | 'teacher' | 'student' | 'accountant';
 
@@ -57,7 +57,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(() => {
     try {
       const saved = localStorage.getItem('neon_auth_user');
-      return saved ? JSON.parse(saved) : null;
+      const token = localStorage.getItem('neon_auth_jwt');
+      return saved && token ? buildUserObject(JSON.parse(saved), token).user : null;
     } catch {
       return null;
     }
@@ -76,22 +77,76 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return null;
   });
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => {
+    try {
+      const savedUser = localStorage.getItem('neon_auth_user');
+      const token = localStorage.getItem('neon_auth_jwt');
+      return !(savedUser && token && !isJwtExpired(token));
+    } catch {
+      return true;
+    }
+  });
 
-  // Restore session on mount
+  // Restore session on mount & refresh expired JWT or hydrate OAuth cookie session transparently
   useEffect(() => {
     const checkSession = async () => {
       try {
-        const token = localStorage.getItem('neon_auth_jwt');
+        let token = localStorage.getItem('neon_auth_jwt');
         const savedUser = localStorage.getItem('neon_auth_user');
         if (token && savedUser) {
-          const parsedUser = JSON.parse(savedUser);
-          const { user: restoredUser, session: restoredSession } = buildUserObject(parsedUser, token);
-          setUser(restoredUser);
-          setSession(restoredSession);
+          if (isJwtExpired(token)) {
+            const refreshed = await refreshNeonJwt();
+            if (refreshed) {
+              token = refreshed;
+              const parsedUser = JSON.parse(savedUser);
+              const { user: restoredUser, session: restoredSession } = buildUserObject(parsedUser, token);
+              setUser(restoredUser);
+              setSession(restoredSession);
+            } else {
+              localStorage.removeItem('neon_auth_jwt');
+              localStorage.removeItem('neon_auth_user');
+              setUser(null);
+              setSession(null);
+            }
+          }
         } else {
-          setUser(null);
-          setSession(null);
+          // Hydrate session from Neon Auth cookie if returning from OAuth redirect
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 8000);
+          try {
+            const sessRes = await fetch(`${NEON_AUTH_BASE_URL}/get-session`, {
+              headers: { Origin: window.location.origin },
+              credentials: 'include',
+              signal: controller.signal,
+            }).catch(() => null);
+
+            const sessData = sessRes && sessRes.ok ? await sessRes.json().catch(() => null) : null;
+
+            if (sessData?.user) {
+              const tokenRes = await fetch(`${NEON_AUTH_BASE_URL}/token`, {
+                headers: { Origin: window.location.origin },
+                credentials: 'include',
+                signal: controller.signal,
+              }).catch(() => null);
+              const tokenData = tokenRes && tokenRes.ok ? await tokenRes.json().catch(() => null) : null;
+
+              if (tokenData?.token) {
+                localStorage.setItem('neon_auth_jwt', tokenData.token);
+                localStorage.setItem('neon_auth_user', JSON.stringify(sessData.user));
+                const { user: hydratedUser, session: hydratedSession } = buildUserObject(
+                  sessData.user,
+                  tokenData.token,
+                );
+                setUser(hydratedUser);
+                setSession(hydratedSession);
+                return;
+              }
+            }
+            setUser(null);
+            setSession(null);
+          } finally {
+            clearTimeout(timer);
+          }
         }
       } catch (err) {
         console.error('Session restore error:', err);

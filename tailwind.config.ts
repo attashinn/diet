@@ -14,8 +14,10 @@ export default {
     },
     extend: {
       fontFamily: {
-        sans: ['Inter', 'Noto Sans Bengali', 'system-ui', 'sans-serif'],
-        bengali: ['Noto Sans Bengali', 'sans-serif'],
+        sans: ['Inter', 'Plus Jakarta Sans', 'Hind Siliguri', 'system-ui', 'sans-serif'],
+        display: ['Plus Jakarta Sans', 'Inter', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+        bengali: ['Hind Siliguri', 'Noto Sans Bengali', 'sans-serif'],
       },
       colors: {
         border: "hsl(var(--border))",
@@ -102,6 +104,9 @@ export default {
       boxShadow: {
         'card': 'var(--shadow-card)',
         'elevated': 'var(--shadow-elevated)',
+      },
+      transitionTimingFunction: {
+        'framer': 'cubic-bezier(0.16, 1, 0.3, 1)',
       },
     },
   },

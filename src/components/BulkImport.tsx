@@ -1,6 +1,9 @@
 import { useState, useRef } from 'react';
 import * as XLSX from 'xlsx';
-import { supabase } from '@/integrations/supabase/client';
+import { getAuthToken } from '@/integrations/supabase/client';
+import { onboardUserInNeon } from '@/lib/neon-onboarding';
+import { logActivity } from '@/lib/neon-admin';
+import { emitSync } from '@/lib/realtime-sync';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
@@ -158,8 +161,8 @@ export default function BulkImport({ type }: BulkImportProps) {
       setTotal(jsonData.length);
       const importResults: ImportResult[] = [];
 
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
+      const token = getAuthToken();
+      if (!token) {
         toast.error('Active session not found. Please sign in again.');
         setImporting(false);
         return;
@@ -183,17 +186,9 @@ export default function BulkImport({ type }: BulkImportProps) {
             continue;
           }
 
-          const { data: result, error } = await supabase.functions.invoke('invite-user', {
-            body: payload,
-            headers: { Authorization: `Bearer ${session.access_token}` }
-          });
+          const result = await onboardUserInNeon(payload);
 
-          if (error || result?.error) {
-            importResults.push({
-              row: i + 2, name: payload.full_name, email: payload.email,
-              status: 'error', message: result?.error || error?.message || 'Unknown error'
-            });
-          } else if (result?.skipped) {
+          if (result?.skipped) {
             importResults.push({
               row: i + 2, name: payload.full_name, email: payload.email,
               status: 'skipped', message: result?.message || 'Duplicate skipped'
@@ -202,7 +197,7 @@ export default function BulkImport({ type }: BulkImportProps) {
             importResults.push({
               row: i + 2, name: payload.full_name, email: payload.email,
               status: 'success',
-              message: result?.message?.includes('পুনরায়') || result?.message?.includes('updated') ? 'Updated successfully' : 'Successfully enrolled',
+              message: result?.updated ? 'Updated successfully' : 'Successfully enrolled',
               tempPassword: result?.temp_password
             });
           }
@@ -224,7 +219,16 @@ export default function BulkImport({ type }: BulkImportProps) {
       const skippedCount = importResults.filter(r => r.status === 'skipped').length;
       const errorCount = importResults.filter(r => r.status === 'error').length;
 
-      if (successCount > 0) toast.success(`${successCount} ${type === 'teacher' ? 'teachers' : 'students'} successfully ${duplicateAction === 'update' ? 'enrolled/updated' : 'enrolled'}`);
+      if (successCount > 0) {
+        toast.success(`${successCount} ${type === 'teacher' ? 'teachers' : 'students'} successfully ${duplicateAction === 'update' ? 'enrolled/updated' : 'enrolled'}`);
+        await logActivity('create', type, `bulk:${successCount}`, {
+          action: 'bulk_import',
+          count: successCount,
+          skipped: skippedCount,
+          errors: errorCount,
+        });
+        emitSync([type === 'teacher' ? 'teachers' : 'students', 'users', 'roles']);
+      }
       if (skippedCount > 0) toast.info(`${skippedCount} duplicate entries skipped`);
       if (errorCount > 0) toast.error(`${errorCount} entries encountered errors`);
 

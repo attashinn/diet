@@ -7,7 +7,7 @@ import { useUserRole } from '@/hooks/useUserRole';
 import { useFees, Fee } from '@/hooks/useFees';
 import { useTechnologies } from '@/hooks/useTechnologies';
 import { normalizeTechnologyCode } from '@/hooks/useSubjects';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import TechnologySelector from '@/components/TechnologySelector';
 import SemesterSelector from '@/components/SemesterSelector';
 import { Button } from '@/components/ui/button';
@@ -147,14 +147,8 @@ const FeeManagement = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header 
-        userName={profile?.full_name} 
-        userRole={userRole === 'accountant' ? 'accountant' : 'admin'} 
-        onLogout={handleLogout} 
-      />
-
-      <main className="container mx-auto px-4 py-6 max-w-7xl">
+    <DashboardLayout>
+      <div>
         <div className="flex items-center gap-4 mb-6">
           <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
             <ArrowLeft className="w-5 h-5" />
@@ -320,8 +314,8 @@ const FeeManagement = () => {
             )}
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+    </DashboardLayout>
   );
 };
 

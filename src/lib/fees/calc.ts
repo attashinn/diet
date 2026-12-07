@@ -73,11 +73,14 @@ export interface StudentFeeRow {
   student_id: string;
   fee_id: string;
   amount_due: number;
+  original_amount?: number | null;
+  waiver_percentage?: number | null;
   amount_paid: number;
   late_fine_amount: number;
   due_date: string | null;
   paid_date: string | null;
   status: string;
+  is_restricted?: boolean | null;
   fee_category: string | null;
   semester_number: number | null;
   month_number: number | null;

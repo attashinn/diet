@@ -1,18 +1,27 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { GraduationCap, Users, Shield, Calculator, LogIn, ArrowRight, LogOut, User } from "lucide-react";
+import {
+  ArrowRight,
+  Calculator,
+  GraduationCap,
+  LogIn,
+  LogOut,
+  Shield,
+  User,
+  Users,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/hooks/useAuth";
 import { useUserRole } from "@/hooks/useUserRole";
 import IndexSkeleton from "@/components/IndexSkeleton";
-import ThemeToggle from "@/components/ThemeToggle";
 import dietLogo from "@/assets/diet-logo.jpeg";
 import { supabase } from "@/integrations/supabase/client";
 import { useQuery } from "@tanstack/react-query";
 
-const useStats = () => {
+const useStats = (enabled: boolean) => {
   return useQuery({
-    queryKey: ["dashboard-stats"],
+    queryKey: ["dashboard-stats", enabled],
+    enabled,
     queryFn: async () => {
       const [teachers, students, subjects, fees] = await Promise.all([
         supabase.from("teachers").select("id", { count: "exact", head: true }),
@@ -34,197 +43,262 @@ const useStats = () => {
 const Index = () => {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
-  const { role, isAdmin, isTeacher, isAccountant, isStudent } = useUserRole(user?.id);
+  const { role } = useUserRole(user?.id);
   const [isLoading, setIsLoading] = useState(true);
-  const { data: stats } = useStats();
+  const { data: stats } = useStats(Boolean(user));
 
   useEffect(() => {
-    const timer = setTimeout(() => setIsLoading(false), 800);
+    const timer = setTimeout(() => setIsLoading(false), 350);
     return () => clearTimeout(timer);
   }, []);
 
   if (isLoading) return <IndexSkeleton />;
 
-  const userName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || '';
+  const userName = user?.user_metadata?.full_name || user?.email?.split("@")[0] || "";
+
+  const userHomePath =
+    role === "admin" ? "/admin" :
+    role === "hod" ? "/hod" :
+    role === "teacher" ? "/teacher" :
+    role === "student" ? "/student" :
+    role === "accountant" ? "/accounts" :
+    "/auth";
 
   const handleLogout = async () => {
     await signOut();
-    navigate('/');
+    navigate("/");
+  };
+
+  const canEnterPortal = (path: string) => {
+    if (!role) return false;
+    if (path === "/teacher") return role === "teacher";
+    if (path === "/student") return role === "student";
+    if (path === "/admin") return role === "admin";
+    if (path === "/accounts") return role === "accountant" || role === "admin";
+    return false;
   };
 
   const handleRoleNav = (path: string) => {
     if (!user) {
-      navigate('/auth');
+      navigate("/auth");
+      return;
+    }
+    if (role && !canEnterPortal(path)) {
+      navigate("/auth");
       return;
     }
     navigate(path);
   };
 
-  const roles = [
+  const portals = [
     {
-      title: "Teacher",
+      title: "Faculty",
       subtitle: "Teacher Portal",
-      description: "Attendance, marks entry, and student assessments",
+      description: "Daily attendance, continuous assessment marks, and class evaluation.",
       icon: Users,
       path: "/teacher",
-      gradient: "from-[hsl(200,80%,50%)] to-[hsl(220,70%,45%)]",
       stat: stats?.teachers ?? "—",
-      statLabel: "Teachers",
+      statLabel: "Faculty",
     },
     {
       title: "Student",
       subtitle: "Student Portal",
-      description: "Check attendance, grades, and class schedules",
+      description: "Academic results, attendance analytics, class routine, and fee dues.",
       icon: GraduationCap,
       path: "/student",
-      gradient: "from-[hsl(150,60%,40%)] to-[hsl(170,50%,35%)]",
       stat: stats?.students ?? "—",
-      statLabel: "Students",
+      statLabel: "Enrolled",
     },
     {
       title: "Admin",
-      subtitle: "Admin Panel",
-      description: "System configuration, users, and institute settings",
+      subtitle: "Control Center",
+      description: "System configuration, role access matrix, curriculum, and audit logs.",
       icon: Shield,
       path: "/admin",
-      gradient: "from-[hsl(270,60%,50%)] to-[hsl(290,50%,40%)]",
       stat: stats?.subjects ?? "—",
       statLabel: "Subjects",
     },
     {
       title: "Accounts",
-      subtitle: "Accounts & Fees",
-      description: "Fee management, ledger, and financial reports",
+      subtitle: "Billing & Ledger",
+      description: "Tuition billing, payment collection, custom invoices, and ledger reports.",
       icon: Calculator,
-      path: "/fee-management",
-      gradient: "from-[hsl(30,80%,50%)] to-[hsl(15,70%,45%)]",
+      path: "/accounts",
       stat: stats?.pendingFees ?? "—",
-      statLabel: "Pending Fees",
+      statLabel: "Open Dues",
     },
   ];
 
   return (
-    <div className="min-h-screen bg-slate-50 relative overflow-hidden">
-      {/* Subtle grid background */}
-      <div className="absolute inset-0 pointer-events-none" style={{
-        backgroundImage: 'linear-gradient(hsl(215 20% 90%) 1px, transparent 1px), linear-gradient(90deg, hsl(215 20% 90%) 1px, transparent 1px)',
-        backgroundSize: '48px 48px'
-      }} />
+    <div className="min-h-screen bg-background relative overflow-hidden flex flex-col">
+      {/* Subtle architectural hairline grid & soft top spotlight */}
+      <div
+        className="absolute inset-0 pointer-events-none opacity-[0.45] dark:opacity-[0.18]"
+        style={{
+          backgroundImage:
+            "linear-gradient(hsl(var(--border)) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--border)) 1px, transparent 1px)",
+          backgroundSize: "56px 56px",
+          maskImage: "radial-gradient(ellipse 80% 60% at 50% 25%, black 35%, transparent 100%)",
+        }}
+      />
+      <div
+        className="absolute top-0 left-1/2 -translate-x-1/2 w-[780px] h-[360px] pointer-events-none opacity-40 dark:opacity-25 blur-3xl"
+        style={{
+          background:
+            "radial-gradient(circle, hsl(var(--primary) / 0.18) 0%, transparent 70%)",
+        }}
+      />
 
-      {/* Top Bar */}
-      <div className="absolute top-4 right-4 z-20 flex items-center gap-2">
-        {user ? (
-          <div className="flex items-center gap-2 bg-card/90 backdrop-blur-sm rounded-full px-4 py-2 border border-border shadow-sm">
-            <div className="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center">
-              <User className="w-4 h-4 text-primary" />
-            </div>
-            <div className="text-sm">
-              <span className="text-foreground font-medium">Logged in as {userName}</span>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => navigate('/auth')}
-              className="ml-2 text-xs h-7 px-2"
-            >
-              <LogIn className="w-3.5 h-3.5 mr-1" />
-              Switch
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleLogout}
-              className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive"
-              title="Sign Out"
-            >
-              <LogOut className="w-4 h-4" />
-            </Button>
-          </div>
-        ) : (
-          <Button
-            onClick={() => navigate('/auth')}
-            size="sm"
-            className="rounded-full shadow-sm"
-          >
-            <LogIn className="w-4 h-4 mr-1.5" />
-            Sign In / Login
-          </Button>
-        )}
-        <ThemeToggle />
-      </div>
-
-      <div className="relative z-10 flex flex-col items-center justify-center min-h-screen px-4 py-8">
-        {/* Header */}
-        <header className="text-center mb-10 md:mb-14 animate-fade-in">
-          <div className="relative inline-block mb-5 md:mb-6">
-            <div className="absolute inset-0 rounded-full bg-primary/20 blur-xl scale-150" />
+      {/* Minimal Top Navigation */}
+      <header className="relative z-20 border-b border-border/60 bg-background/70 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
             <img
               src={dietLogo}
-              alt="Institute Logo"
-              className="relative w-20 h-20 sm:w-24 sm:h-24 md:w-28 md:h-28 lg:w-32 lg:h-32 object-contain rounded-full border-2 border-border/50 shadow-lg"
+              alt="DIET Logo"
+              className="w-7 h-7 rounded-md object-cover ring-1 ring-border/80"
             />
+            <span className="font-display font-bold text-sm tracking-tight text-foreground">
+              DIET
+            </span>
+            <span className="hidden sm:inline-block text-[11px] font-mono text-muted-foreground bg-muted px-1.5 py-0.5 rounded">
+              BTEB 2022
+            </span>
           </div>
-          <h1 className="text-xl sm:text-2xl md:text-3xl lg:text-4xl font-bold text-foreground mb-2 tracking-tight">
-            Daffodil Institute of Engineering & Technology
-          </h1>
-          <p className="text-base sm:text-lg md:text-xl text-muted-foreground font-medium">
-            Academic Assessment & Management System
-          </p>
-        </header>
 
-        {/* Login Button */}
-        {!user && (
-          <div className="text-center mb-8 md:mb-12 animate-fade-in" style={{ animationDelay: '0.1s' }}>
-            <Button
-              onClick={() => navigate('/auth')}
-              size="lg"
-              className="gradient-primary px-8 py-3 text-base sm:text-lg rounded-xl shadow-lg hover:shadow-xl transition-all duration-300 hover:scale-105"
-            >
-              <LogIn className="w-5 h-5 mr-2" />
-              Sign In / Register
-            </Button>
-          </div>
-        )}
-
-        {/* Role Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 md:gap-5 max-w-5xl w-full mx-auto mb-12">
-          {roles.map((role, i) => (
-            <button
-              key={role.path}
-              onClick={() => handleRoleNav(role.path)}
-              className="animate-slide-up group relative rounded-2xl border border-border/40 bg-card/60 backdrop-blur-xl p-5 sm:p-6 text-left transition-all duration-300 hover:shadow-elevated hover:-translate-y-1.5 hover:border-border/80 overflow-hidden"
-              style={{ animationDelay: `${0.1 + i * 0.05}s` }}
-            >
-              {/* Hover glow */}
-              <div className={`absolute inset-0 bg-gradient-to-br ${role.gradient} opacity-0 group-hover:opacity-10 transition-opacity duration-300`} />
-
-              <div className="relative z-10">
-                <div className="flex items-center justify-between mb-4">
-                  <div className={`w-12 h-12 sm:w-14 sm:h-14 rounded-xl bg-gradient-to-br ${role.gradient} flex items-center justify-center shadow-md group-hover:scale-110 transition-transform duration-300`}>
-                    <role.icon className="w-6 h-6 sm:w-7 sm:h-7 text-white" />
-                  </div>
-                  <div className="text-center">
-                    <span className="text-2xl sm:text-3xl font-bold text-foreground leading-none block">{role.stat}</span>
-                    <p className="text-[10px] sm:text-xs text-muted-foreground mt-0.5">{role.statLabel}</p>
-                  </div>
+          <div className="flex items-center gap-2">
+            {user ? (
+              <div className="flex items-center gap-2 rounded-lg border border-border/80 bg-card/80 px-2.5 py-1">
+                <div className="w-5 h-5 rounded-full bg-primary/10 flex items-center justify-center">
+                  <User className="w-3 h-3 text-primary" strokeWidth={2} />
                 </div>
-                <h3 className="text-lg sm:text-xl font-bold text-foreground mb-0.5">{role.title}</h3>
-                <p className="text-xs text-muted-foreground mb-2 font-medium uppercase tracking-wider">{role.subtitle}</p>
-                <p className="text-sm text-muted-foreground leading-relaxed">{role.description}</p>
-                <div className="mt-4 flex items-center text-sm font-medium text-primary group-hover:text-accent transition-colors">
-                  <span>Open Portal</span>
-                  <ArrowRight className="w-4 h-4 ml-1.5 group-hover:translate-x-1 transition-transform" />
-                </div>
+                <span className="text-xs font-medium text-foreground max-w-[140px] truncate">
+                  {userName}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => navigate("/auth")}
+                  className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  Switch
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleLogout}
+                  className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                  title="Sign Out"
+                >
+                  <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
+                </Button>
               </div>
-            </button>
-          ))}
+            ) : (
+              <Button
+                onClick={() => navigate("/auth")}
+                size="sm"
+                className="h-8 px-3.5 text-xs font-medium rounded-lg"
+              >
+                <LogIn className="w-3.5 h-3.5 mr-1.5" strokeWidth={1.75} />
+                Sign In
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Hero + Bento Portal Grid */}
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-12 sm:py-16">
+        <div className="max-w-3xl mx-auto text-center mb-12 animate-fade-in">
+          <div className="inline-flex items-center gap-2 rounded-full border border-border/80 bg-card/80 px-3 py-1 text-xs font-medium text-muted-foreground mb-5">
+            <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+            Daffodil Institute of Engineering & Technology
+          </div>
+
+          <h1 className="font-display text-3xl sm:text-4xl md:text-5xl font-bold tracking-tight text-foreground leading-[1.12] mb-4">
+            Academic Assessment &<br className="hidden sm:inline" /> Institution Operating System
+          </h1>
+
+          <p className="text-sm sm:text-base text-muted-foreground max-w-xl mx-auto leading-relaxed">
+            Unified workspace for BTEB curriculum, daily attendance, continuous evaluation, and student billing.
+          </p>
+
+          <div className="mt-7 flex items-center justify-center gap-3">
+            {user && role ? (
+              <Button
+                onClick={() => navigate(userHomePath)}
+                size="lg"
+                className="h-10 px-6 text-sm font-medium rounded-lg shadow-sm"
+              >
+                Continue to Workspace
+                <ArrowRight className="w-4 h-4 ml-1.5" strokeWidth={1.75} />
+              </Button>
+            ) : (
+              <Button
+                onClick={() => navigate("/auth")}
+                size="lg"
+                className="h-10 px-6 text-sm font-medium rounded-lg shadow-sm"
+              >
+                Access Portal
+                <ArrowRight className="w-4 h-4 ml-1.5" strokeWidth={1.75} />
+              </Button>
+            )}
+          </div>
         </div>
 
-        {/* Footer */}
-        <footer className="text-center text-xs text-muted-foreground/60 animate-fade-in" style={{ animationDelay: '0.4s' }}>
-          <p>© {new Date().getFullYear()} Institute Management System</p>
-        </footer>
-      </div>
+        {/* Bento Portal Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 max-w-5xl w-full mx-auto">
+          {portals.map((portal, i) => {
+            const Icon = portal.icon;
+            return (
+              <button
+                key={portal.path}
+                type="button"
+                onClick={() => handleRoleNav(portal.path)}
+                className="animate-slide-up surface-interactive group p-5 text-left flex flex-col justify-between min-h-[200px]"
+                style={{ animationDelay: `${0.05 + i * 0.04}s` }}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3 mb-5">
+                    <div className="h-9 w-9 rounded-lg border border-border/80 bg-muted/50 flex items-center justify-center text-foreground group-hover:border-primary/40 group-hover:bg-primary/[0.08] group-hover:text-primary transition-colors">
+                      <Icon className="w-4 h-4" strokeWidth={1.75} />
+                    </div>
+                    <div className="text-right">
+                      <span className="text-lg font-semibold text-foreground tabular-nums leading-none block">
+                        {portal.stat}
+                      </span>
+                      <span className="text-[11px] text-muted-foreground mt-0.5 block">
+                        {portal.statLabel}
+                      </span>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-muted-foreground mb-1">
+                    {portal.subtitle}
+                  </p>
+                  <h2 className="text-base font-semibold text-foreground tracking-tight mb-1.5">
+                    {portal.title}
+                  </h2>
+                  <p className="text-xs text-muted-foreground leading-relaxed">
+                    {portal.description}
+                  </p>
+                </div>
+
+                <div className="mt-5 pt-3 border-t border-border/60 flex items-center justify-between text-xs font-medium text-muted-foreground group-hover:text-primary transition-colors">
+                  <span>
+                    {user && role && !canEnterPortal(portal.path) ? "Switch account" : "Open workspace"}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" strokeWidth={1.75} />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </main>
+
+      <footer className="relative z-10 py-5 text-center text-xs text-muted-foreground/70 border-t border-border/40">
+        <p>© {new Date().getFullYear()} Daffodil Institute of Engineering & Technology</p>
+      </footer>
     </div>
   );
 };

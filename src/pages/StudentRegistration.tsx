@@ -4,11 +4,12 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { supabase } from '@/integrations/supabase/client';
+import { onboardUserInNeon } from '@/lib/neon-onboarding';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
 import { useUserRole } from '@/hooks/useUserRole';
 import { useTechnologies } from '@/hooks/useTechnologies';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -117,46 +118,37 @@ const StudentRegistration = () => {
   const onSubmit = async (values: StudentFormValues) => {
     setIsSubmitting(true);
     try {
-      const { data, error } = await supabase.functions.invoke('invite-user', {
-        body: {
-          email: values.personal_email,
-          full_name: values.full_name,
-          phone: values.guardian_phone || null,
-          role: 'student',
-          student_id_diploma: values.student_id_diploma,
-          student_contract: values.student_contract || null,
-          diploma_registration: values.diploma_registration || null,
-          roll_number: values.ssc_roll,
-          registration_number: values.ssc_registration,
-          technology: values.technology,
-          semester: parseInt(values.semester),
-          batch: values.batch || null,
-          guardian_name: values.father_name || null,
-          guardian_phone: values.guardian_phone || null,
-          address: values.address || null,
-          admission_gpa: values.admission_gpa ? parseFloat(values.admission_gpa) : null,
-          gender: values.gender,
-          ssc_roll: values.ssc_roll,
-          ssc_registration: values.ssc_registration,
-          ssc_passing_year: values.ssc_passing_year,
-          ssc_board: values.ssc_board,
-          ssc_group: values.ssc_group || null,
-          personal_email: values.personal_email,
-          date_of_birth: values.date_of_birth,
-          father_name: values.father_name || null,
-          mother_name: values.mother_name || null,
-          permanent_address: values.permanent_address || null,
-        }
+      const result = await onboardUserInNeon({
+        email: values.personal_email,
+        full_name: values.full_name,
+        phone: values.guardian_phone || null,
+        role: 'student',
+        student_id_diploma: values.student_id_diploma,
+        student_contract: values.student_contract || null,
+        diploma_registration: values.diploma_registration || null,
+        roll_number: values.ssc_roll,
+        registration_number: values.ssc_registration,
+        technology: values.technology,
+        semester: parseInt(values.semester),
+        batch: values.batch || null,
+        guardian_name: values.father_name || null,
+        guardian_phone: values.guardian_phone || null,
+        address: values.address || null,
+        admission_gpa: values.admission_gpa ? parseFloat(values.admission_gpa) : null,
+        gender: values.gender,
+        ssc_roll: values.ssc_roll,
+        ssc_registration: values.ssc_registration,
+        ssc_passing_year: values.ssc_passing_year,
+        ssc_board: values.ssc_board,
+        ssc_group: values.ssc_group || null,
+        personal_email: values.personal_email,
+        date_of_birth: values.date_of_birth,
+        father_name: values.father_name || null,
+        mother_name: values.mother_name || null,
+        permanent_address: values.permanent_address || null,
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      if (data?.temp_password) {
-        toast.success(`Student enrolled successfully! Temporary Password: ${data.temp_password}`, { duration: 10000 });
-      } else {
-        toast.success('Student enrolled successfully');
-      }
+      toast.success(result.message, { duration: result.temp_password ? 10000 : 4000 });
       form.reset();
     } catch (err: any) {
       console.error('Student registration error:', err);
@@ -169,9 +161,8 @@ const StudentRegistration = () => {
   const handleLogout = async () => { await signOut(); navigate('/auth'); };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header userName={profile?.full_name} userRole="admin" onLogout={handleLogout} />
-      <main className="container mx-auto px-4 py-6 max-w-3xl">
+    <DashboardLayout>
+      <div className="max-w-3xl mx-auto">
         <div className="flex items-center gap-4 mb-6">
           <Button variant="ghost" size="icon" onClick={() => navigate('/student-list')} className="shrink-0">
             <ArrowLeft className="w-5 h-5" />
@@ -418,8 +409,8 @@ const StudentRegistration = () => {
             </Form>
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+    </DashboardLayout>
   );
 };
 

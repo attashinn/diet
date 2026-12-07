@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { supabase } from '@/integrations/supabase/client';
+import { getAvatarSignedUrl } from '@/lib/neon-admin';
 
 /**
  * Resolves a stored avatar path (or full URL) into a usable signed URL
- * from the private `avatars` storage bucket. Falls back to the original
- * value if it already looks like a full URL (legacy data).
+ * from the private `avatars` Neon Object Storage bucket. Falls back to the
+ * original value if it already looks like a full URL (legacy data).
  */
 export const useAvatarUrl = (avatarPath: string | null | undefined): string | undefined => {
   const [url, setUrl] = useState<string | undefined>(undefined);
@@ -22,15 +22,9 @@ export const useAvatarUrl = (avatarPath: string | null | undefined): string | un
         setUrl(avatarPath);
         return;
       }
-      const { data, error } = await supabase.storage
-        .from('avatars')
-        .createSignedUrl(avatarPath, 3600);
+      const signed = await getAvatarSignedUrl(avatarPath);
       if (cancelled) return;
-      if (error || !data) {
-        setUrl(undefined);
-        return;
-      }
-      setUrl(data.signedUrl);
+      setUrl(signed ?? undefined);
     };
 
     resolve();

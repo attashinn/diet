@@ -1,5 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { logActivity } from '@/lib/neon-admin';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -51,8 +53,7 @@ export default function RecycleBin() {
   const [permanentDeleteId, setPermanentDeleteId] = useState<{ id: string; type: 'teacher' | 'student' } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const fetchDeleted = async () => {
-    setLoading(true);
+  const fetchDeleted = useCallback(async () => {
     try {
       const [teachersRes, studentsRes] = await Promise.all([
         supabase
@@ -78,18 +79,26 @@ export default function RecycleBin() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
-  useEffect(() => { fetchDeleted(); }, []);
+  useEffect(() => { fetchDeleted(); }, [fetchDeleted]);
+
+  useLiveSync(['recycle-bin', 'teachers', 'students'], fetchDeleted);
 
   const restoreTeacher = async (id: string) => {
     setRestoring(id);
     try {
+      const target = deletedTeachers.find(t => t.id === id);
       const { error } = await supabase
         .from('teachers')
         .update({ is_deleted: false, deleted_at: null })
         .eq('id', id);
       if (error) throw error;
+      await logActivity('restore', 'teacher', id, {
+        name: target?.profile?.full_name,
+        email: target?.profile?.email,
+      });
+      emitSync(['recycle-bin', 'teachers', 'users']);
       toast.success('Teacher record restored successfully');
       fetchDeleted();
     } catch (err) {
@@ -102,11 +111,17 @@ export default function RecycleBin() {
   const restoreStudent = async (id: string) => {
     setRestoring(id);
     try {
+      const target = deletedStudents.find(s => s.id === id);
       const { error } = await supabase
         .from('students')
         .update({ is_deleted: false, deleted_at: null })
         .eq('id', id);
       if (error) throw error;
+      await logActivity('restore', 'student', id, {
+        name: target?.profile?.full_name,
+        email: target?.profile?.email,
+      });
+      emitSync(['recycle-bin', 'students', 'users']);
       toast.success('Student record restored successfully');
       fetchDeleted();
     } catch (err) {
@@ -123,6 +138,8 @@ export default function RecycleBin() {
       const table = permanentDeleteId.type === 'teacher' ? 'teachers' : 'students';
       const { error } = await supabase.from(table).delete().eq('id', permanentDeleteId.id);
       if (error) throw error;
+      await logActivity('permanent-delete', permanentDeleteId.type, permanentDeleteId.id, {});
+      emitSync(['recycle-bin', 'teachers', 'students', 'users']);
       toast.success('Record permanently deleted');
       setPermanentDeleteId(null);
       fetchDeleted();

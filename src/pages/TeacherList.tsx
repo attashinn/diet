@@ -1,10 +1,14 @@
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
+import { useUserRole } from '@/hooks/useUserRole';
 import { useTeachers, Teacher } from '@/hooks/useTeachers';
+import { useTeacherAssignments } from '@/hooks/useTeacherAssignments';
+import { useTechnologies } from '@/hooks/useTechnologies';
+import { filterDepartmentTeachers, resolveDepartmentCode } from '@/lib/hod-portal-utils';
 import { supabase } from '@/integrations/supabase/client';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -68,8 +72,23 @@ interface EditFormData {
 const TeacherList = () => {
   const navigate = useNavigate();
   const { user, signOut } = useAuth();
-  const { profile, loading: profileLoading } = useProfile();
+  const { teacherDetails, loading: profileLoading } = useProfile();
+  const { role, isAdmin, loading: roleLoading } = useUserRole(user?.id);
+  const isHod = role === 'hod';
+  const { technologies } = useTechnologies();
   const { teachers, loading: teachersLoading, refetch } = useTeachers();
+  const hodTechCode = useMemo(
+    () =>
+      isHod
+        ? resolveDepartmentCode(teacherDetails?.department_code, teacherDetails?.department, technologies)
+        : '',
+    [isHod, teacherDetails?.department_code, teacherDetails?.department, technologies],
+  );
+  const { assignments: deptAssignments } = useTeacherAssignments(
+    isHod && hodTechCode ? hodTechCode : undefined,
+    undefined,
+    { enabled: Boolean(isHod && hodTechCode) },
+  );
 
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'email' | null>(null);
@@ -108,7 +127,7 @@ const TeacherList = () => {
     return null;
   }
 
-  if (profileLoading) {
+  if (profileLoading || roleLoading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
@@ -116,7 +135,11 @@ const TeacherList = () => {
     );
   }
 
-  const filteredTeachers = teachers.filter(teacher => {
+  const scopedTeachers = isHod && hodTechCode
+    ? filterDepartmentTeachers(teachers, hodTechCode, deptAssignments, technologies)
+    : teachers;
+
+  const filteredTeachers = scopedTeachers.filter(teacher => {
     const searchLower = searchQuery.toLowerCase();
     return (
       teacher.profile?.full_name?.toLowerCase().includes(searchLower) ||
@@ -231,37 +254,41 @@ const TeacherList = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header 
-        userName={profile?.full_name} 
-        userRole="admin"
-        onLogout={handleLogout} 
-      />
-
-      <main className="container mx-auto px-4 py-6 max-w-7xl">
+    <DashboardLayout>
+      <div>
         {/* Back Button & Title */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
           <div className="flex items-center gap-4">
             <Button 
               variant="ghost" 
               size="icon"
-              onClick={() => navigate('/admin')}
+              onClick={() => navigate(isAdmin ? '/admin' : isHod ? '/hod' : '/teacher')}
               className="shrink-0"
             >
               <ArrowLeft className="w-5 h-5" />
             </Button>
             <div>
-              <h1 className="text-2xl font-bold text-foreground">Faculty & Staff Directory</h1>
-              <p className="text-muted-foreground text-sm">View, search and manage faculty members</p>
+              <h1 className="text-2xl font-bold text-foreground">
+                {isHod && hodTechCode ? `Department Faculty (${hodTechCode})` : 'Faculty & Staff Directory'}
+              </h1>
+              <p className="text-muted-foreground text-sm">
+                {isAdmin
+                  ? 'View, search and manage faculty members'
+                  : isHod
+                    ? 'Department faculty members and cross-department instructors'
+                    : 'View institution faculty directory'}
+              </p>
             </div>
           </div>
-          <Button 
-            onClick={() => navigate('/teacher-registration')}
-            className="gradient-primary text-primary-foreground"
-          >
-            <UserPlus className="w-4 h-4 mr-2" />
-            Add Faculty Member
-          </Button>
+          {isAdmin && (
+            <Button 
+              onClick={() => navigate('/teacher-registration')}
+              className="gradient-primary text-primary-foreground"
+            >
+              <UserPlus className="w-4 h-4 mr-2" />
+              Add Faculty Member
+            </Button>
+          )}
         </div>
 
         {/* Search & Stats */}
@@ -282,7 +309,7 @@ const TeacherList = () => {
               <div className="flex items-center gap-3">
                 <Users className="w-8 h-8 text-primary" />
                 <div>
-                  <p className="text-2xl font-bold">{teachers.length}</p>
+                  <p className="text-2xl font-bold">{scopedTeachers.length}</p>
                   <p className="text-xs text-muted-foreground">Total Faculty</p>
                 </div>
               </div>
@@ -294,7 +321,7 @@ const TeacherList = () => {
                 <Building className="w-8 h-8 text-accent" />
                 <div>
                   <p className="text-2xl font-bold">
-                    {new Set(teachers.map(t => t.department).filter(Boolean)).size}
+                    {new Set(scopedTeachers.map(t => t.department).filter(Boolean)).size}
                   </p>
                   <p className="text-xs text-muted-foreground">Departments</p>
                 </div>
@@ -356,7 +383,7 @@ const TeacherList = () => {
                       <TableHead>Designation</TableHead>
                       <TableHead>Department</TableHead>
                       <TableHead>Contact</TableHead>
-                      <TableHead className="text-right">Actions</TableHead>
+                      {isAdmin && <TableHead className="text-right">Actions</TableHead>}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -389,9 +416,16 @@ const TeacherList = () => {
                           </Badge>
                         </TableCell>
                         <TableCell>
-                          <Badge variant="secondary">
-                            {teacher.designation || 'N/A'}
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="secondary">
+                              {teacher.designation || 'N/A'}
+                            </Badge>
+                            {teacher.system_role === 'hod' && (
+                              <Badge variant="default" className="text-[10px]">
+                                HOD
+                              </Badge>
+                            )}
+                          </div>
                         </TableCell>
                         <TableCell>{teacher.department || 'N/A'}</TableCell>
                         <TableCell>
@@ -404,6 +438,7 @@ const TeacherList = () => {
                             )}
                           </div>
                         </TableCell>
+                        {isAdmin && (
                         <TableCell className="text-right">
                           <div className="flex items-center justify-end gap-2">
                             <Button
@@ -424,6 +459,7 @@ const TeacherList = () => {
                             </Button>
                           </div>
                         </TableCell>
+                        )}
                       </TableRow>
                     ))}
                   </TableBody>
@@ -432,7 +468,7 @@ const TeacherList = () => {
             )}
           </CardContent>
         </Card>
-      </main>
+      </div>
 
       {/* Edit Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
@@ -574,7 +610,7 @@ const TeacherList = () => {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </DashboardLayout>
   );
 };
 

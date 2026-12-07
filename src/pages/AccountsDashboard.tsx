@@ -7,12 +7,22 @@ import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Search, Plus, Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Search, Plus, Loader2, AlertTriangle, CheckCircle2, Award, Percent, Download, RotateCcw } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/hooks/useAuth';
+import { useFeePolicy, useFinanceOperations, type PaymentRecord } from '@/hooks/useFinancePortal';
 import { useStudentDues } from '@/hooks/useStudentDues';
+import { useScholarships } from '@/hooks/useScholarships';
 import { useProfile } from '@/hooks/useProfile';
+import { useUserRole } from '@/hooks/useUserRole';
 import { CATEGORY_LABEL_BN, formatBDT, isOverdue, outstandingFor, type StudentFeeRow } from '@/lib/fees/calc';
+import { canPerformFinanceAction } from '@/lib/finance-utils';
+import { DIET_BANK_INFO, downloadReceipt } from '@/lib/pdf/receipt';
 import ReceivePaymentDialog from '@/components/ReceivePaymentDialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 
 interface StudentLite {
@@ -22,16 +32,30 @@ interface StudentLite {
   technology: string;
   semester: number | null;
   admission_date: string | null;
+  admission_gpa: number | null;
+  is_golden_a_plus: boolean;
   profile: { id: string; full_name: string } | null;
 }
 
 export default function AccountsDashboard() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+  const { role: userRole } = useUserRole(user?.id);
   const { profile } = useProfile();
+  const { policy } = useFeePolicy();
+  const { calculateWaiver, getScholarshipName } = useScholarships();
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [results, setResults] = useState<StudentLite[]>([]);
   const [selected, setSelected] = useState<StudentLite | null>(null);
   const { fees, summary, loading, refresh } = useStudentDues(selected?.id);
+  const {
+    payments: studentPayments,
+    applyWaiver,
+    requestReversal,
+    reversePayment,
+    refetch: refetchPayments,
+  } = useFinanceOperations({ studentId: selected?.id, enabled: Boolean(selected?.id) });
 
   const [genSem, setGenSem] = useState<string>('1');
   const [generating, setGenerating] = useState(false);
@@ -39,15 +63,27 @@ export default function AccountsDashboard() {
   const [payOpen, setPayOpen] = useState(false);
   const [payFee, setPayFee] = useState<StudentFeeRow | null>(null);
 
+  const [waiverTarget, setWaiverTarget] = useState<StudentFeeRow | null>(null);
+  const [waiverPct, setWaiverPct] = useState('25');
+  const [waiverReason, setWaiverReason] = useState('');
+  const [waiverBusy, setWaiverBusy] = useState(false);
+
+  const [revTarget, setRevTarget] = useState<PaymentRecord | null>(null);
+  const [revReason, setRevReason] = useState('');
+  const [revBusy, setRevBusy] = useState(false);
+
+  const canApplyWaiver = canPerformFinanceAction(userRole, 'apply_waiver', policy);
+  const canReverseDirect = canPerformFinanceAction(userRole, 'reverse_payment', policy);
+
   useEffect(() => {
     const t = setTimeout(async () => {
       if (!query || query.trim().length < 2) { setResults([]); return; }
       setSearching(true);
       const { data } = await supabase
         .from('students')
-        .select('id, roll_number, registration_number, technology, semester, admission_date, profile:profiles!students_profile_id_fkey(id, full_name)')
-        .or(`roll_number.ilike.%${query}%,registration_number.ilike.%${query}%`)
-        .or('is_deleted.eq.false,is_deleted.is.null')
+        .select('id, roll_number, registration_number, technology, semester, admission_date, admission_gpa, is_golden_a_plus, profile:profiles!students_profile_id_fkey(id, full_name)')
+        .or(`roll_number.ilike.%${query.trim()}%,registration_number.ilike.%${query.trim()}%`)
+        .not('is_deleted', 'is', true)
         .limit(10);
       setResults((data ?? []) as unknown as StudentLite[]);
       setSearching(false);
@@ -143,9 +179,35 @@ export default function AccountsDashboard() {
                     <Badge variant={overdue ? 'destructive' : 'outline'}>{overdue ? 'Overdue' : 'Unpaid'}</Badge>
                   )}
                 </TableCell>
-                <TableCell className="text-right">
-                  {f.status !== 'paid' && (
-                    <Button size="sm" onClick={() => { setPayFee(f); setPayOpen(true); }}>Collect Payment</Button>
+                <TableCell className="text-right space-x-1.5 whitespace-nowrap">
+                  {f.status !== 'paid' && f.status !== 'waived' && (
+                    <>
+                      {canApplyWaiver && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setWaiverTarget(f);
+                            setWaiverPct(String(f.waiver_percentage ?? 25));
+                            setWaiverReason('');
+                          }}
+                          data-testid={`waiver-btn-${f.id}`}
+                        >
+                          <Percent className="h-3.5 w-3.5 mr-1" />
+                          Waive
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          setPayFee(f);
+                          setPayOpen(true);
+                        }}
+                        data-testid={`collect-fee-btn-${f.fee_category || 'fee'}`}
+                      >
+                        Collect Payment
+                      </Button>
+                    </>
                   )}
                 </TableCell>
               </TableRow>
@@ -158,10 +220,23 @@ export default function AccountsDashboard() {
 
   return (
     <DashboardLayout>
-      <div className="p-4 md:p-6 space-y-6">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold text-foreground">Accounts & Billing Dashboard</h1>
-          <p className="text-muted-foreground text-sm">Search students, inspect semester dues, and record fee collections</p>
+      <div className="space-y-6 animate-fade-in">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">Accounts & Billing Console</h1>
+            <p className="text-muted-foreground text-sm">Search students, generate merit-adjusted semester dues, and issue DIET bank receipts</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={() => navigate('/batch-fee-declaration')}>
+              Bulk Cohort Billing
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => navigate('/accounts/custom-invoices')}>
+              Custom Invoices
+            </Button>
+            <div className="text-xs font-mono text-muted-foreground bg-muted/50 border border-border/70 rounded-lg px-3 py-1.5">
+              Inst. Code: {DIET_BANK_INFO.instituteCode} • A/C: {DIET_BANK_INFO.accountNumber}
+            </div>
+          </div>
         </div>
 
         <Card>
@@ -199,9 +274,18 @@ export default function AccountsDashboard() {
             <Card>
               <CardHeader className="flex flex-row items-start justify-between flex-wrap gap-3">
                 <div>
-                  <CardTitle>{selected.profile?.full_name}</CardTitle>
-                  <CardDescription>
-                    Roll: {selected.roll_number} {selected.registration_number ? `• Reg: ${selected.registration_number}` : ''} • {selected.technology} • Semester {selected.semester ?? '-'}
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <CardTitle>{selected.profile?.full_name}</CardTitle>
+                    {selected.admission_gpa && calculateWaiver(selected.admission_gpa, selected.is_golden_a_plus) > 0 && (
+                      <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20 text-xs">
+                        <Award className="w-3 h-3 mr-1" />
+                        {getScholarshipName(selected.admission_gpa, selected.is_golden_a_plus)} ({calculateWaiver(selected.admission_gpa, selected.is_golden_a_plus)}% Tuition Waiver)
+                      </Badge>
+                    )}
+                  </div>
+                  <CardDescription className="mt-1">
+                    Roll: {selected.roll_number} {selected.registration_number ? `• Reg: ${selected.registration_number}` : ''} • Tech: {selected.technology} • Semester {selected.semester ?? '-'}
+                    {selected.admission_gpa ? ` • SSC GPA: ${Number(selected.admission_gpa).toFixed(2)}` : ''}
                   </CardDescription>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -236,16 +320,109 @@ export default function AccountsDashboard() {
                   <div className="py-6 text-center text-muted-foreground flex items-center justify-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading...</div>
                 ) : (
                   <Tabs defaultValue="outstanding">
-                    <TabsList className="grid w-full grid-cols-4 max-w-md">
+                    <TabsList className="grid w-full grid-cols-5 max-w-2xl">
                       <TabsTrigger value="outstanding">Outstanding</TabsTrigger>
                       <TabsTrigger value="paid">Paid</TabsTrigger>
                       <TabsTrigger value="custom">Custom</TabsTrigger>
                       <TabsTrigger value="all">All</TabsTrigger>
+                      <TabsTrigger value="receipts">Receipts ({studentPayments.length})</TabsTrigger>
                     </TabsList>
                     <TabsContent value="outstanding" className="mt-4">{renderFeeTable(filterFees('outstanding'))}</TabsContent>
                     <TabsContent value="paid" className="mt-4">{renderFeeTable(filterFees('paid'))}</TabsContent>
                     <TabsContent value="custom" className="mt-4">{renderFeeTable(filterFees('custom'))}</TabsContent>
                     <TabsContent value="all" className="mt-4">{renderFeeTable(filterFees('all'))}</TabsContent>
+                    <TabsContent value="receipts" className="mt-4">
+                      <div className="rounded-md border overflow-x-auto">
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>Receipt #</TableHead>
+                              <TableHead>Date</TableHead>
+                              <TableHead>Fee</TableHead>
+                              <TableHead>Method / Txn</TableHead>
+                              <TableHead className="text-right">Amount</TableHead>
+                              <TableHead>Status</TableHead>
+                              <TableHead className="text-right">Actions</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {studentPayments.length === 0 ? (
+                              <TableRow>
+                                <TableCell colSpan={7} className="text-center text-muted-foreground py-6">
+                                  No payment receipts recorded for this student yet.
+                                </TableCell>
+                              </TableRow>
+                            ) : (
+                              studentPayments.map((p) => (
+                                <TableRow key={p.id}>
+                                  <TableCell className="font-mono text-xs">{p.receipt_number || p.id.slice(0, 8)}</TableCell>
+                                  <TableCell className="text-xs">{p.payment_date}</TableCell>
+                                  <TableCell className="text-xs">{p.fee_description}</TableCell>
+                                  <TableCell className="text-xs">
+                                    {p.payment_method}
+                                    {p.transaction_id ? ` • ${p.transaction_id}` : ''}
+                                  </TableCell>
+                                  <TableCell className="text-right font-mono text-xs">{formatBDT(p.amount)}</TableCell>
+                                  <TableCell>
+                                    <Badge variant={p.status === 'reversed' ? 'destructive' : 'default'}>
+                                      {p.status}
+                                    </Badge>
+                                  </TableCell>
+                                  <TableCell className="text-right space-x-1">
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() =>
+                                        downloadReceipt({
+                                          receiptNumber: p.receipt_number || p.id.slice(0, 8),
+                                          paymentDate: p.payment_date,
+                                          student: {
+                                            full_name: selected.profile?.full_name ?? '',
+                                            roll_number: selected.roll_number,
+                                            registration_number: selected.registration_number,
+                                            technology: selected.technology,
+                                            semester: selected.semester,
+                                          },
+                                          items: [
+                                            {
+                                              description: p.fee_description || 'Fee Payment',
+                                              category: p.fee_category,
+                                              amount: p.amount,
+                                            },
+                                          ],
+                                          paymentMethod: p.payment_method,
+                                          transactionId: p.transaction_id || undefined,
+                                          bankName: p.bank_name || undefined,
+                                          status: p.status,
+                                          reversalReason: p.reversal_reason,
+                                        })
+                                      }
+                                    >
+                                      <Download className="h-3.5 w-3.5 mr-1" />
+                                      PDF
+                                    </Button>
+                                    {p.status === 'posted' && (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="text-destructive"
+                                        onClick={() => {
+                                          setRevTarget(p);
+                                          setRevReason('');
+                                        }}
+                                      >
+                                        <RotateCcw className="h-3.5 w-3.5 mr-1" />
+                                        {canReverseDirect ? 'Reverse' : 'Request Reversal'}
+                                      </Button>
+                                    )}
+                                  </TableCell>
+                                </TableRow>
+                              ))
+                            )}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </TabsContent>
                   </Tabs>
                 )}
               </CardContent>
@@ -267,8 +444,125 @@ export default function AccountsDashboard() {
           semester: selected.semester,
         }}
         collectedBy={profile?.full_name}
-        onPaid={refresh}
+        onPaid={() => {
+          void refresh();
+          void refetchPayments();
+        }}
       />
+
+      <Dialog open={Boolean(waiverTarget)} onOpenChange={(o) => !o && setWaiverTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Apply Fee Waiver / Scholarship Adjustment</DialogTitle>
+            <DialogDescription>
+              {waiverTarget?.fee?.description || waiverTarget?.fee_category || 'Student Invoice'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1">
+              <Label>Waiver Percentage (0 – 100%)</Label>
+              <Input
+                type="number"
+                min={0}
+                max={100}
+                value={waiverPct}
+                onChange={(e) => setWaiverPct(e.target.value)}
+                data-testid="waiver-pct-input"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label>Approval Reason</Label>
+              <Textarea
+                placeholder="e.g., Principal merit waiver approval #44"
+                value={waiverReason}
+                onChange={(e) => setWaiverReason(e.target.value)}
+                data-testid="waiver-reason-input"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setWaiverTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={waiverBusy}
+              onClick={async () => {
+                if (!waiverTarget || !waiverReason.trim()) {
+                  toast.error('Enter waiver reason');
+                  return;
+                }
+                setWaiverBusy(true);
+                try {
+                  await applyWaiver(waiverTarget.id, Number(waiverPct), waiverReason.trim());
+                  toast.success('Waiver applied and logged');
+                  setWaiverTarget(null);
+                  await refresh();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : 'Waiver update failed');
+                } finally {
+                  setWaiverBusy(false);
+                }
+              }}
+              data-testid="confirm-waiver-btn"
+            >
+              {waiverBusy && <Loader2 className="w-4 h-4 mr-1.5 animate-spin" />}
+              Apply Waiver
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(revTarget)} onOpenChange={(o) => !o && setRevTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{canReverseDirect ? 'Reverse Payment Receipt' : 'Request Payment Reversal'}</DialogTitle>
+            <DialogDescription>
+              {revTarget ? `${revTarget.receipt_number || revTarget.id} • ${formatBDT(revTarget.amount)}` : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2 py-2">
+            <Label>Mandatory Reason</Label>
+            <Textarea
+              placeholder="Explain why this receipt must be reversed..."
+              value={revReason}
+              onChange={(e) => setRevReason(e.target.value)}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRevTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={revBusy}
+              onClick={async () => {
+                if (!revTarget || !revReason.trim()) {
+                  toast.error('Reversal reason required');
+                  return;
+                }
+                setRevBusy(true);
+                try {
+                  if (canReverseDirect) {
+                    await reversePayment(revTarget.id, revReason.trim());
+                    toast.success('Payment reversed');
+                  } else {
+                    await requestReversal(revTarget.id, revReason.trim());
+                    toast.success('Reversal request submitted for Admin review');
+                  }
+                  setRevTarget(null);
+                  await Promise.all([refresh(), refetchPayments()]);
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : 'Reversal failed');
+                } finally {
+                  setRevBusy(false);
+                }
+              }}
+            >
+              {canReverseDirect ? 'Reverse Payment' : 'Submit Request'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </DashboardLayout>
   );
 }

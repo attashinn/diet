@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 
-export type NotificationType = 'class_reminder' | 'fee_reminder' | 'result_published' | 'attendance_alert' | 'general';
+export type NotificationType = 'class_reminder' | 'fee_reminder' | 'result_published' | 'attendance_alert' | 'assignment_alert' | 'material_published' | 'general';
 
 export interface SilentModeSettings {
   enabled: boolean;
@@ -18,7 +18,7 @@ export interface NotificationSettings {
 const DEFAULT_SETTINGS: NotificationSettings = {
   soundEnabled: true,
   pushEnabled: true,
-  enabledTypes: ['class_reminder', 'fee_reminder', 'result_published', 'attendance_alert', 'general'],
+  enabledTypes: ['class_reminder', 'fee_reminder', 'result_published', 'attendance_alert', 'assignment_alert', 'material_published', 'general'],
   silentMode: {
     enabled: false,
     startTime: '22:00', // 10 PM

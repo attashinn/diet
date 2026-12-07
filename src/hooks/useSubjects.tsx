@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
 
 export interface Subject {
   id: string;
@@ -55,12 +56,22 @@ export const DEFAULT_SUBJECTS: Subject[] = [
   { id: 'sub-mt-2', code: '67012', name: 'Machine Shop Practice-1', name_bn: 'Machine Shop Practice', semester: 1, credit_theory: 1, credit_practical: 6, credit_total: 3, subject_type: 'practical', technology: '70', is_active: true }
 ];
 
-export const useSubjects = (semester?: number, technology?: string) => {
-  const [subjects, setSubjects] = useState<Subject[]>(DEFAULT_SUBJECTS);
-  const [loading, setLoading] = useState(false);
+export const useSubjects = (
+  semester?: number,
+  technology?: string,
+  options?: { enabled?: boolean },
+) => {
+  const enabled = options?.enabled ?? true;
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchSubjects = async () => {
+  const fetchSubjects = useCallback(async () => {
+    if (!enabled) {
+      setSubjects([]);
+      setLoading(false);
+      return;
+    }
     try {
       const techCode = normalizeTechnologyCode(technology);
       let query = supabase
@@ -85,33 +96,21 @@ export const useSubjects = (semester?: number, technology?: string) => {
       const { data, error: fetchError } = await query;
 
       if (fetchError) throw fetchError;
-      if (data && data.length > 0) {
-        setSubjects(data as Subject[]);
-      } else {
-        const filtered = DEFAULT_SUBJECTS.filter(s => {
-          const semMatch = !semester || s.semester === semester;
-          const techMatch = !techCode || normalizeTechnologyCode(s.technology) === techCode;
-          return semMatch && techMatch;
-        });
-        setSubjects(filtered.length > 0 ? filtered : DEFAULT_SUBJECTS.filter(s => !semester || s.semester === semester));
-      }
-    } catch (err: any) {
-      setError(err.message);
-      const techCode = normalizeTechnologyCode(technology);
-      const filtered = DEFAULT_SUBJECTS.filter(s => {
-        const semMatch = !semester || s.semester === semester;
-        const techMatch = !techCode || normalizeTechnologyCode(s.technology) === techCode;
-        return semMatch && techMatch;
-      });
-      setSubjects(filtered.length > 0 ? filtered : DEFAULT_SUBJECTS.filter(s => !semester || s.semester === semester));
+      setSubjects((data || []) as Subject[]);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load subjects');
+      setSubjects([]);
     } finally {
       setLoading(false);
     }
-  };
+  }, [semester, technology, enabled]);
 
   useEffect(() => {
-    fetchSubjects();
-  }, [semester, technology]);
+    void fetchSubjects();
+  }, [fetchSubjects]);
+
+  useLiveSync(['subjects'], fetchSubjects, { enabled });
 
   const addSubject = async (subject: Omit<Subject, 'id' | 'credit_total' | 'is_active'>) => {
     const { data, error } = await supabase
@@ -121,7 +120,8 @@ export const useSubjects = (semester?: number, technology?: string) => {
       .single();
 
     if (!error && data) {
-      setSubjects([...subjects, data as Subject]);
+      setSubjects(prev => [...prev, data as Subject]);
+      emitSync('subjects');
     }
 
     return { data, error };
@@ -134,7 +134,8 @@ export const useSubjects = (semester?: number, technology?: string) => {
       .eq('id', id);
 
     if (!error) {
-      setSubjects(subjects.map(s => s.id === id ? { ...s, ...updates } : s));
+      setSubjects(prev => prev.map(s => s.id === id ? { ...s, ...updates } : s));
+      emitSync('subjects');
     }
 
     return { error };
@@ -147,7 +148,8 @@ export const useSubjects = (semester?: number, technology?: string) => {
       .eq('id', id);
 
     if (!error) {
-      setSubjects(subjects.filter(s => s.id !== id));
+      setSubjects(prev => prev.filter(s => s.id !== id));
+      emitSync('subjects');
     }
 
     return { error };

@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { logActivity } from '@/lib/neon-admin';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -54,9 +56,10 @@ const AnomalyRuleManager = () => {
   const [editing, setEditing] = useState<Rule | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [ruleToDelete, setRuleToDelete] = useState<Rule | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
-  const fetchRules = async () => {
-    setLoading(true);
+  const fetchRules = useCallback(async () => {
     const { data, error } = await supabase
       .from('realtime_anomaly_rules')
       .select('*')
@@ -64,9 +67,11 @@ const AnomalyRuleManager = () => {
     if (error) toast.error('Failed to load anomaly detection rules');
     else setRules((data || []) as Rule[]);
     setLoading(false);
-  };
+  }, []);
 
-  useEffect(() => { fetchRules(); }, []);
+  useEffect(() => { fetchRules(); }, [fetchRules]);
+
+  useLiveSync(['realtime-audit'], fetchRules, { intervalMs: 8000 });
 
   const openNew = () => {
     setEditing(null);
@@ -105,6 +110,12 @@ const AnomalyRuleManager = () => {
       return;
     }
     toast.success(editing ? 'Rule updated successfully' : 'New rule created');
+    await logActivity(editing ? 'update' : 'create', 'security_rule', editing?.id ?? form.name, {
+      name: form.name,
+      pattern: form.pattern,
+      severity: form.severity,
+    });
+    emitSync('realtime-audit');
     setOpen(false);
     fetchRules();
   };
@@ -115,14 +126,27 @@ const AnomalyRuleManager = () => {
       .update({ is_active: !r.is_active })
       .eq('id', r.id);
     if (error) toast.error('Status update failed');
-    else fetchRules();
+    else {
+      await logActivity('update', 'security_rule', r.id, { name: r.name, is_active: !r.is_active });
+      emitSync('realtime-audit');
+      fetchRules();
+    }
   };
 
-  const remove = async (r: Rule) => {
-    if (!confirm(`Are you sure you want to delete rule "${r.name}"?`)) return;
-    const { error } = await supabase.from('realtime_anomaly_rules').delete().eq('id', r.id);
-    if (error) toast.error('Failed to delete rule');
-    else { toast.success('Rule deleted successfully'); fetchRules(); }
+  const confirmDeleteRule = async () => {
+    if (!ruleToDelete) return;
+    setDeleting(true);
+    const { error } = await supabase.from('realtime_anomaly_rules').delete().eq('id', ruleToDelete.id);
+    setDeleting(false);
+    if (error) {
+      toast.error('Failed to delete rule');
+      return;
+    }
+    await logActivity('delete', 'security_rule', ruleToDelete.id, { name: ruleToDelete.name });
+    emitSync('realtime-audit');
+    toast.success('Rule deleted successfully');
+    setRuleToDelete(null);
+    fetchRules();
   };
 
   return (
@@ -258,7 +282,7 @@ const AnomalyRuleManager = () => {
                       <Button variant="ghost" size="icon" onClick={() => openEdit(r)}>
                         <Edit2 className="w-4 h-4" />
                       </Button>
-                      <Button variant="ghost" size="icon" onClick={() => remove(r)}>
+                      <Button variant="ghost" size="icon" onClick={() => setRuleToDelete(r)}>
                         <Trash2 className="w-4 h-4 text-destructive" />
                       </Button>
                     </TableCell>
@@ -269,6 +293,23 @@ const AnomalyRuleManager = () => {
           </div>
         )}
       </CardContent>
+
+      <Dialog open={!!ruleToDelete} onOpenChange={(isOpen) => !isOpen && setRuleToDelete(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-destructive">Delete Anomaly Rule</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            Delete security rule <strong className="text-foreground">{ruleToDelete?.name}</strong>? This cannot be undone.
+          </p>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRuleToDelete(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={confirmDeleteRule} disabled={deleting}>
+              {deleting && <Loader2 className="w-4 h-4 animate-spin mr-1" />} Delete Rule
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 };

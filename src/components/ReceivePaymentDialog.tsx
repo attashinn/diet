@@ -1,14 +1,22 @@
-import { useState } from 'react';
-import { supabase } from '@/integrations/supabase/client';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from '@/components/ui/dialog';
+import { useEffect, useState } from 'react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { PAYMENT_METHODS, genReceiptNumber, outstandingFor, CATEGORY_LABEL, type StudentFeeRow } from '@/lib/fees/calc';
-import { downloadReceipt } from '@/lib/pdf/receipt';
+import { CATEGORY_LABEL, PAYMENT_METHODS, outstandingFor, type StudentFeeRow } from '@/lib/fees/calc';
+import { validatePaymentInput } from '@/lib/finance-utils';
+import { useFinanceOperations } from '@/hooks/useFinancePortal';
+import { DIET_BANK_INFO, downloadReceipt } from '@/lib/pdf/receipt';
 
 interface Props {
   open: boolean;
@@ -26,62 +34,70 @@ interface Props {
   onPaid?: () => void;
 }
 
-export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, student, collectedBy, onPaid }: Props) {
+export default function ReceivePaymentDialog({
+  open,
+  onOpenChange,
+  studentFee,
+  student,
+  collectedBy,
+  onPaid,
+}: Props) {
+  const { receivePayment } = useFinanceOperations({ enabled: false });
   const [method, setMethod] = useState<string>('cash');
   const [amount, setAmount] = useState<string>('');
   const [txn, setTxn] = useState('');
   const [bank, setBank] = useState('');
   const [notes, setNotes] = useState('');
   const [date, setDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID());
   const [submitting, setSubmitting] = useState(false);
 
   const outstanding = studentFee ? outstandingFor(studentFee) : 0;
   const numericAmount = Number(amount || outstanding);
 
+  useEffect(() => {
+    if (open && studentFee) {
+      setAmount(String(outstandingFor(studentFee)));
+      setIdempotencyKey(crypto.randomUUID());
+    }
+  }, [open, studentFee]);
+
   const reset = () => {
-    setMethod('cash'); setAmount(''); setTxn(''); setBank(''); setNotes('');
+    setMethod('cash');
+    setAmount('');
+    setTxn('');
+    setBank('');
+    setNotes('');
     setDate(new Date().toISOString().slice(0, 10));
+    setIdempotencyKey(crypto.randomUUID());
   };
 
   const submit = async () => {
     if (!studentFee || !student) return;
-    if (numericAmount <= 0) { toast.error('Payment amount must be greater than 0'); return; }
-    if (numericAmount > outstanding) { toast.error('Amount cannot exceed outstanding balance'); return; }
+    const validation = validatePaymentInput(numericAmount, outstanding);
+    if (!validation.valid) {
+      toast.error(validation.reason || 'Invalid payment amount');
+      return;
+    }
 
     setSubmitting(true);
     try {
-      const receiptNumber = genReceiptNumber();
-      const { error: payErr } = await supabase.from('payments').insert({
-        student_fee_id: studentFee.id,
-        student_id: student.id,
+      const posted = await receivePayment({
+        studentFeeId: studentFee.id,
         amount: numericAmount,
-        payment_date: date,
-        payment_method: method,
-        transaction_id: txn || null,
-        bank_name: bank || null,
-        receipt_number: receiptNumber,
+        paymentMethod: method,
+        paymentDate: date,
+        transactionId: txn || null,
+        bankName: bank || null,
         notes: notes || null,
+        idempotencyKey,
       });
-      if (payErr) throw payErr;
 
-      const newPaid = Number(studentFee.amount_paid) + numericAmount;
-      const fullyPaid = newPaid >= Number(studentFee.amount_due) + Number(studentFee.late_fine_amount || 0);
-      const { error: updErr } = await supabase
-        .from('student_fees')
-        .update({
-          amount_paid: newPaid,
-          status: fullyPaid ? 'paid' : 'partial',
-          paid_date: fullyPaid ? date : studentFee.paid_date,
-          payment_method: method,
-          transaction_id: txn || null,
-        })
-        .eq('id', studentFee.id);
-      if (updErr) throw updErr;
+      const receiptNumber = posted.receipt_number || `RCP-${posted.id.slice(0, 8).toUpperCase()}`;
 
-      // Auto-download PDF receipt
       downloadReceipt({
         receiptNumber,
-        paymentDate: date,
+        paymentDate: posted.payment_date || date,
         student: {
           full_name: student.full_name,
           roll_number: student.roll_number,
@@ -89,19 +105,23 @@ export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, s
           technology: student.technology,
           semester: student.semester,
         },
-        items: [{
-          description: studentFee.fee?.description || CATEGORY_LABEL[studentFee.fee_category || ''] || 'Fee Payment',
-          category: studentFee.fee_category,
-          amount: numericAmount,
-        }],
+        items: [
+          {
+            description:
+              studentFee.fee?.description || CATEGORY_LABEL[studentFee.fee_category || ''] || 'Fee Payment',
+            category: studentFee.fee_category,
+            amount: Number(posted.amount),
+          },
+        ],
         paymentMethod: method,
-        transactionId: txn,
-        bankName: bank,
-        notes,
+        transactionId: txn || undefined,
+        bankName: bank || undefined,
+        notes: notes || undefined,
         collectedBy,
+        status: posted.status || 'posted',
       });
 
-      toast.success('Payment recorded successfully and receipt generated');
+      toast.success(`Payment posted (${receiptNumber}) and official receipt downloaded`);
       reset();
       onOpenChange(false);
       onPaid?.();
@@ -118,7 +138,10 @@ export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, s
         <DialogHeader>
           <DialogTitle>Receive Student Payment</DialogTitle>
           <DialogDescription>
-            Outstanding Balance: <span className="font-semibold text-primary">৳{outstanding.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+            Outstanding Balance:{' '}
+            <span className="font-semibold text-primary">
+              ৳{outstanding.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+            </span>
           </DialogDescription>
         </DialogHeader>
 
@@ -126,9 +149,15 @@ export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, s
           <div className="grid gap-2">
             <Label>Payment Method</Label>
             <Select value={method} onValueChange={setMethod}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger data-testid="payment-method-select">
+                <SelectValue />
+              </SelectTrigger>
               <SelectContent>
-                {PAYMENT_METHODS.map((m) => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
+                {PAYMENT_METHODS.map((m) => (
+                  <SelectItem key={m.value} value={m.value}>
+                    {m.label}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>
@@ -142,6 +171,7 @@ export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, s
                 value={amount}
                 placeholder={String(outstanding)}
                 onChange={(e) => setAmount(e.target.value)}
+                data-testid="payment-amount-input"
               />
             </div>
             <div className="grid gap-2">
@@ -150,28 +180,49 @@ export default function ReceivePaymentDialog({ open, onOpenChange, studentFee, s
             </div>
           </div>
 
-          {(method === 'bkash' || method === 'nagad' || method === 'rocket' || method === 'bank_transfer') && (
+          {(method === 'bkash' || method === 'nagad' || method === 'rocket' || method === 'bank_transfer' || method === 'other') && (
             <div className="grid gap-2">
               <Label>Transaction / Reference ID</Label>
-              <Input value={txn} onChange={(e) => setTxn(e.target.value)} placeholder="e.g. TXN987654321" />
+              <Input
+                value={txn}
+                onChange={(e) => setTxn(e.target.value)}
+                placeholder="e.g. TXN987654321"
+                data-testid="payment-txn-input"
+              />
             </div>
           )}
           {method === 'bank_transfer' && (
             <div className="grid gap-2">
-              <Label>Bank & Branch Name</Label>
-              <Input value={bank} onChange={(e) => setBank(e.target.value)} placeholder="e.g. Dutch-Bangla Bank" />
+              <Label>Bank & Account</Label>
+              <Input
+                value={bank}
+                onChange={(e) => setBank(e.target.value)}
+                placeholder={`${DIET_BANK_INFO.accountName} (A/C ${DIET_BANK_INFO.accountNumber})`}
+              />
+              <p className="text-[11px] text-muted-foreground font-mono">
+                Official A/C: {DIET_BANK_INFO.accountNumber} • Inst. Code: {DIET_BANK_INFO.instituteCode}
+              </p>
             </div>
           )}
 
           <div className="grid gap-2">
             <Label>Remarks / Notes (Optional)</Label>
-            <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Add any collection remarks..." />
+            <Textarea
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              rows={2}
+              placeholder="Add any collection remarks..."
+            />
           </div>
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting}>{submitting ? 'Processing...' : 'Confirm & Download Receipt'}</Button>
+          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={submitting} data-testid="confirm-payment-btn">
+            {submitting ? 'Processing...' : 'Confirm & Download Receipt'}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

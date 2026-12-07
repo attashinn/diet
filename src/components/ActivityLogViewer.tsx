@@ -1,5 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { useLiveSync } from '@/lib/realtime-sync';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -33,6 +34,12 @@ const actionLabels: Record<string, string> = {
   login: 'Sign In',
   logout: 'Sign Out',
   'role-change': 'Role Assignment',
+  'resolve-role-conflict': 'Role Conflict Resolved',
+  'account-suspend': 'Account Suspended',
+  'permissions-revoke': 'Permissions Revoked',
+  'account-reactivate': 'Account Reactivated',
+  'legacy-mapping-review': 'Legacy Mapping Reviewed',
+  'settings-update': 'Institutional Settings Updated',
 };
 
 const targetLabels: Record<string, string> = {
@@ -43,6 +50,13 @@ const targetLabels: Record<string, string> = {
   payment: 'Payment',
   notification: 'Notification',
   role: 'User Role',
+  department: 'Department',
+  academic_session: 'Academic Session',
+  academic_batch: 'Academic Batch',
+  academic_section: 'Academic Section',
+  academic_mapping: 'Legacy Mapping',
+  institution_settings: 'Institution Settings',
+  attendance_policy: 'Attendance Policy',
 };
 
 const actionColors: Record<string, string> = {
@@ -53,6 +67,13 @@ const actionColors: Record<string, string> = {
   restore: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200',
   'permanent-delete': 'bg-red-200 text-red-900 dark:bg-red-950 dark:text-red-200',
   're-enroll': 'bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200',
+  'role-change': 'bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200',
+  'resolve-role-conflict': 'bg-cyan-100 text-cyan-800 dark:bg-cyan-900 dark:text-cyan-200',
+  'account-suspend': 'bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200',
+  'permissions-revoke': 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200',
+  'account-reactivate': 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-200',
+  'legacy-mapping-review': 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200',
+  'settings-update': 'bg-sky-100 text-sky-800 dark:bg-sky-900 dark:text-sky-200',
 };
 
 const ActivityLogViewer = () => {
@@ -64,8 +85,7 @@ const ActivityLogViewer = () => {
   const [page, setPage] = useState(0);
   const pageSize = 50;
 
-  const fetchLogs = async () => {
-    setLoading(true);
+  const fetchLogs = useCallback(async () => {
     try {
       let query = supabase
         .from('activity_logs')
@@ -91,11 +111,13 @@ const ActivityLogViewer = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [page, actionFilter, targetFilter, searchQuery]);
 
   useEffect(() => {
     fetchLogs();
-  }, [page, actionFilter, targetFilter]);
+  }, [fetchLogs]);
+
+  useLiveSync(['activity-logs'], fetchLogs, { intervalMs: 5000 });
 
   const handleSearch = () => {
     setPage(0);
@@ -146,10 +168,16 @@ const ActivityLogViewer = () => {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <Activity className="w-5 h-5" />
-          System Activity Audit Logs
-        </CardTitle>
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <CardTitle className="flex items-center gap-2">
+            <Activity className="w-5 h-5" />
+            System Activity Audit Logs
+          </CardTitle>
+          <Badge variant="outline" className="gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 border-emerald-500/30 bg-emerald-500/10">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            Live Sync
+          </Badge>
+        </div>
       </CardHeader>
       <CardContent className="space-y-4">
         {/* Filters */}

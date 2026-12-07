@@ -1,34 +1,45 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Users,
-  UsersRound,
-  GraduationCap,
-  Shield,
-  Loader2,
-  Plus,
-  Edit2,
-  Trash2,
-  Search,
-  ChevronRight,
+  Activity,
   AlertTriangle,
-  UserPlus,
+  Award,
+  Ban,
+  BarChart3,
+  Bell,
+  BookOpen,
+  Building2,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardCheck,
+  ClipboardList,
   Download,
+  Edit2,
+  Eye,
   FileSpreadsheet,
   FileText,
-  BookOpen,
+  FileWarning,
+  GraduationCap,
+  KeyRound,
+  Layers,
   LayoutGrid,
   List,
-  KeyRound,
-  Bell,
+  Loader2,
+  Mail,
+  Plus,
+  RefreshCw,
   RotateCcw,
-  ClipboardList,
-  X,
-  Eye,
-  ExternalLink,
-  ClipboardCheck,
-  Calendar,
-  Award
+  Search,
+  Settings,
+  Shield,
+  ShieldOff,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  UsersRound,
+  Wallet,
+  X
 } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
@@ -36,9 +47,34 @@ import { useUserRole, useAllUserRoles, AppRole } from '@/hooks/useUserRole';
 import { useStudents } from '@/hooks/useStudents';
 import { useTeachers } from '@/hooks/useTeachers';
 import { useTechnologies } from '@/hooks/useTechnologies';
-import { useSubjects, Subject } from '@/hooks/useSubjects';
+import { useSubjects, Subject, normalizeTechnologyCode } from '@/hooks/useSubjects';
+import { useAcademicStructure } from '@/hooks/useAcademicStructure';
 import { supabase } from '@/integrations/supabase/client';
-import Sidebar from '@/components/Sidebar';
+import { onboardUserInNeon } from '@/lib/neon-onboarding';
+import {
+  deleteUserCompletely,
+  enrollStudentTermRpc,
+  logActivity,
+  provisionStaffAccount,
+  requestNeonPasswordReset,
+  resolveRoleConflictRpc,
+  setUserAccountStatusRpc,
+} from '@/lib/neon-admin';
+import {
+  detectUserRoleConflicts,
+  formatAccountStatusLabel,
+  normalizeAccountStatus,
+} from '@/lib/admin-utils';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
+import {
+  computeAttendanceMetrics,
+  normalizeAttendanceStatus,
+  resolveAttendancePolicy,
+  type AttendancePolicyConfig,
+} from '@/lib/attendance-utils';
+import DashboardLayout from '@/components/DashboardLayout';
+import { cn } from '@/lib/utils';
+import { getInitials, getAvatarColor } from '@/lib/avatar-utils';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -46,9 +82,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Tabs, TabsContent } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
 import ExcelJS from 'exceljs';
 import jsPDF from 'jspdf';
@@ -59,6 +96,12 @@ import RecycleBin from '@/components/RecycleBin';
 import ActivityLogViewer from '@/components/ActivityLogViewer';
 import RealtimeAuditViewer from '@/components/RealtimeAuditViewer';
 import AnomalyRuleManager from '@/components/AnomalyRuleManager';
+import CredentialsDialog, { CredentialsTarget } from '@/components/CredentialsDialog';
+import HodLeadershipPanel from '@/components/HodLeadershipPanel';
+import { AcademicStructureManager } from '@/components/admin/AcademicStructureManager';
+import { LegacyMappingReviewPanel } from '@/components/admin/LegacyMappingReviewPanel';
+import { AdminApprovalQueuePanel } from '@/components/admin/AdminApprovalQueuePanel';
+import { InstitutionSettingsPanel } from '@/components/admin/InstitutionSettingsPanel';
 
 interface UserWithProfile {
   id: string;
@@ -66,14 +109,64 @@ interface UserWithProfile {
   full_name: string;
   role: string;
   user_id: string;
+  account_status?: string | null;
+  suspension_reason?: string | null;
+  revocation_reason?: string | null;
 }
+
+const formatSemesterLabel = (sem?: number | null) => {
+  const n = sem || 1;
+  if (n === 1) return '1st Semester';
+  if (n === 2) return '2nd Semester';
+  if (n === 3) return '3rd Semester';
+  return `${n}th Semester`;
+};
 
 const roleLabels: Record<AppRole, string> = {
   admin: 'Administrator',
-  teacher: 'Teacher',
+  hod: 'Head of Department',
+  teacher: 'Faculty',
   student: 'Student',
   accountant: 'Accountant'
 };
+
+const roleBadgeStyles: Record<AppRole, { pill: string; dot: string }> = {
+  admin: {
+    pill: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
+    dot: 'bg-rose-500',
+  },
+  hod: {
+    pill: 'bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-500/20',
+    dot: 'bg-cyan-500',
+  },
+  teacher: {
+    pill: 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20',
+    dot: 'bg-indigo-500',
+  },
+  student: {
+    pill: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
+    dot: 'bg-emerald-500',
+  },
+  accountant: {
+    pill: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20',
+    dot: 'bg-amber-500',
+  },
+};
+
+function RolePill({ role }: { role: AppRole }) {
+  const style = roleBadgeStyles[role] || roleBadgeStyles.student;
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium',
+        style.pill
+      )}
+    >
+      <span className={cn('h-1.5 w-1.5 rounded-full', style.dot)} />
+      {roleLabels[role]}
+    </span>
+  );
+}
 
 // Teacher form interface
 interface TeacherFormData {
@@ -95,10 +188,15 @@ interface StudentFormData {
   technology: string;
   semester: number;
   batch: string;
+  session_id: string;
+  batch_id: string;
+  section_id: string;
+  generate_fees: boolean;
   guardian_name: string;
   guardian_phone: string;
   address: string;
   admission_gpa: string;
+  is_golden_a_plus: boolean;
 }
 
 // Subject form interface
@@ -123,14 +221,16 @@ const AdminPanel = () => {
   const { teachers, loading: teachersLoading, refetch: refetchTeachers } = useTeachers();
   const { technologies, loading: techLoading } = useTechnologies();
   const { subjects, loading: subjectsLoading, addSubject, updateSubject, deleteSubject, refetch: refetchSubjects } = useSubjects();
+  const { sessions: academicSessions, batches: academicBatches, sections: academicSections, reviews: academicMappingReviews } = useAcademicStructure({ includeReviews: true });
 
   const [searchParams, setSearchParams] = useSearchParams();
   const tabFromUrl = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState(tabFromUrl || 'users');
 
   useEffect(() => {
-    if (tabFromUrl && tabFromUrl !== activeTab) {
-      setActiveTab(tabFromUrl);
+    const target = tabFromUrl || 'users';
+    if (target !== activeTab) {
+      setActiveTab(target);
     }
   }, [tabFromUrl]);
 
@@ -173,7 +273,7 @@ const AdminPanel = () => {
     if (teacherPage > totalTeacherPages) setTeacherPage(totalTeacherPages);
     else if (teacherPage < 1) setTeacherPage(1);
   }, [totalTeacherPages, teacherPage]);
-  const [roleFilter, setRoleFilter] = useState<'all' | 'admin' | 'teacher' | 'student' | 'accountant'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | AppRole>('all');
   const [allProfiles, setAllProfiles] = useState<UserWithProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
 
@@ -181,7 +281,41 @@ const AdminPanel = () => {
   const [isAssignDialogOpen, setIsAssignDialogOpen] = useState(false);
   const [selectedUserId, setSelectedUserId] = useState('');
   const [selectedRole, setSelectedRole] = useState<AppRole>('student');
+  const [roleAssignReason, setRoleAssignReason] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+
+  // Account suspension / permission revocation modal
+  const [statusModal, setStatusModal] = useState<{
+    userId: string;
+    email: string;
+    fullName: string;
+    targetStatus: 'suspended' | 'revoked' | 'active';
+  } | null>(null);
+  const [statusReason, setStatusReason] = useState('');
+
+  // Staff (Admin / Accountant) account creation dialog
+  const [isStaffDialogOpen, setIsStaffDialogOpen] = useState(false);
+  const [staffForm, setStaffForm] = useState<{
+    full_name: string;
+    email: string;
+    phone: string;
+    role: 'admin' | 'accountant';
+  }>({
+    full_name: '',
+    email: '',
+    phone: '',
+    role: 'accountant',
+  });
+
+  // Unified confirmation modal (replaces native browser confirm)
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [isConfirmingAction, setIsConfirmingAction] = useState(false);
+  const [credentialsTarget, setCredentialsTarget] = useState<CredentialsTarget | null>(null);
 
   // Teacher dialog
   const [isTeacherDialogOpen, setIsTeacherDialogOpen] = useState(false);
@@ -209,10 +343,15 @@ const AdminPanel = () => {
     technology: '',
     semester: 1,
     batch: '',
+    session_id: '',
+    batch_id: '',
+    section_id: '',
+    generate_fees: false,
     guardian_name: '',
     guardian_phone: '',
     address: '',
-    admission_gpa: ''
+    admission_gpa: '',
+    is_golden_a_plus: false
   });
 
   // Subject dialog
@@ -243,8 +382,59 @@ const AdminPanel = () => {
   const [loadingAssignments, setLoadingAssignments] = useState(false);
   const [assignTech, setAssignTech] = useState('85');
   const [assignSemester, setAssignSemester] = useState(1);
+  const [assignBatchId, setAssignBatchId] = useState('');
   const [assignSubjectId, setAssignSubjectId] = useState('');
   const [isSubmittingAssignment, setIsSubmittingAssignment] = useState(false);
+
+  const [attendanceRateBadge, setAttendanceRateBadge] = useState<string>('—');
+  const [courseworkCountBadge, setCourseworkCountBadge] = useState<number>(0);
+  const [materialsCountBadge, setMaterialsCountBadge] = useState<number>(0);
+  const [assessmentsCountBadge, setAssessmentsCountBadge] = useState<number>(0);
+  const fetchAdminAttendanceSummary = useCallback(async () => {
+    try {
+      const [attRes, polRes, cwRes, matRes, sheetRes] = await Promise.all([
+        supabase.from('attendance').select('status'),
+        supabase.from('attendance_policies').select('*').eq('is_active', true),
+        supabase.from('academic_assignments').select('id').in('status', ['published', 'closed']),
+        supabase.from('course_materials').select('id').eq('status', 'published'),
+        supabase.from('assessment_sheets').select('id'),
+      ]);
+      setCourseworkCountBadge(cwRes.data?.length ?? 0);
+      setMaterialsCountBadge(matRes.data?.length ?? 0);
+      setAssessmentsCountBadge(sheetRes.data?.length ?? 0);
+      const rows = attRes.data || [];
+      if (rows.length === 0) {
+        setAttendanceRateBadge('—');
+        return;
+      }
+      const counts = { present: 0, absent: 0, late: 0, excused: 0 };
+      for (const r of rows) counts[normalizeAttendanceStatus(r.status)] += 1;
+      const pol = resolveAttendancePolicy((polRes.data || []) as unknown as AttendancePolicyConfig[]);
+      const metrics = computeAttendanceMetrics(counts, pol);
+      setAttendanceRateBadge(`${Math.round(metrics.percentage)}%`);
+    } catch {
+      // Ignore transient summary errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAdminAttendanceSummary();
+  }, [fetchAdminAttendanceSummary]);
+
+  useLiveSync(['attendance', 'routines', 'coursework', 'materials', 'marks'], fetchAdminAttendanceSummary);
+
+  const assignBatchesForTech = useMemo(
+    () => academicBatches.filter((b) => b.technology_code === assignTech),
+    [academicBatches, assignTech],
+  );
+
+  useEffect(() => {
+    if (assignBatchesForTech.length === 0) {
+      if (assignBatchId) setAssignBatchId('');
+    } else if (!assignBatchesForTech.some((b) => b.id === assignBatchId)) {
+      setAssignBatchId(assignBatchesForTech[0].id);
+    }
+  }, [assignBatchesForTech, assignBatchId]);
 
   // Confirm delete user
   const confirmDeleteUser = async () => {
@@ -256,27 +446,12 @@ const AdminPanel = () => {
     }
     setIsDeletingUser(true);
     try {
-      // 1. Delete user role
-      await supabase.from('user_roles').delete().eq('user_id', userToDelete.id);
+      await deleteUserCompletely(userToDelete.id);
 
-      // 2. Find profile id
-      const targetProfile = allProfiles.find(p => p.user_id === userToDelete.id);
-      if (targetProfile) {
-        // Find teacher record
-        const { data: tData } = await supabase.from('teachers').select('id').eq('profile_id', targetProfile.id);
-        if (tData && tData.length > 0) {
-          for (const t of tData) {
-            await supabase.from('teacher_subject_assignments').delete().eq('teacher_id', t.id);
-          }
-        }
-        await supabase.from('teachers').delete().eq('profile_id', targetProfile.id);
-        await supabase.from('students').delete().eq('profile_id', targetProfile.id);
-        await supabase.from('profiles').delete().eq('id', targetProfile.id);
-      }
-
-      toast.success(`User ${userToDelete.email} deleted successfully`);
+      toast.success(`User ${userToDelete.email} permanently deleted`);
       setUserToDelete(null);
       setAllProfiles(prev => prev.filter(p => p.user_id !== userToDelete.id));
+      emitSync(['users', 'roles', 'teachers', 'students', 'activity-logs']);
       refetchRoles();
       refetchTeachers();
       refetchStudents();
@@ -330,6 +505,17 @@ const AdminPanel = () => {
       toast.error('Please select a subject to assign');
       return;
     }
+    const selectedBatch = assignBatchesForTech.find((b) => b.id === assignBatchId);
+    const activeSessionId =
+      selectedBatch?.session_id ||
+      academicSessions.find((s) => s.is_current)?.id ||
+      academicSessions[0]?.id;
+
+    if (!selectedBatch || !activeSessionId) {
+      toast.error('No batch/session configured for this technology; open Teacher Assignment console');
+      return;
+    }
+
     setIsSubmittingAssignment(true);
     try {
       const { error } = await supabase
@@ -339,9 +525,21 @@ const AdminPanel = () => {
           subject_id: assignSubjectId,
           technology_code: assignTech,
           semester: assignSemester,
+          session_id: activeSessionId,
+          batch_id: selectedBatch.id,
+          batch: selectedBatch.batch_code,
+          scope_all_batches: false,
+          scope_all_sections: true,
           is_active: true
         }]);
       if (error) throw error;
+      emitSync('assignments');
+      await logActivity('create', 'teacher', workloadTeacher.id, {
+        subject_id: assignSubjectId,
+        technology_code: assignTech,
+        semester: assignSemester,
+        batch: selectedBatch.batch_code,
+      });
       toast.success('Subject assigned successfully!');
       setAssignSubjectId('');
       handleOpenTeacherWorkload(workloadTeacher);
@@ -352,48 +550,56 @@ const AdminPanel = () => {
     }
   };
 
-  // Remove subject assignment
+  // Deactivate subject assignment
   const handleRemoveAssignment = async (assignmentId: string) => {
     try {
       const { error } = await supabase
         .from('teacher_subject_assignments')
-        .delete()
+        .update({ is_active: false })
         .eq('id', assignmentId);
       if (error) throw error;
-      toast.success('Assignment removed');
+      emitSync('assignments');
+      await logActivity('update', 'teacher', workloadTeacher?.id ?? assignmentId, {
+        assignment_id: assignmentId,
+        is_active: false,
+      });
+      toast.success('Assignment deactivated');
       if (workloadTeacher) {
         handleOpenTeacherWorkload(workloadTeacher);
       }
     } catch (err: any) {
-      toast.error(err.message || 'Failed to remove assignment');
+      toast.error(err.message || 'Failed to deactivate assignment');
     }
   };
 
   // Password is now sent via email only for security - no modal needed
 
   // Fetch all profiles
-  useEffect(() => {
-    const fetchProfiles = async () => {
-      try {
-        setProfilesLoading(true);
-        const { data, error } = await supabase
-          .from('profiles')
-          .select('*')
-          .order('created_at', { ascending: false });
+  const fetchAllProfiles = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .order('created_at', { ascending: false });
 
-        if (error) throw error;
-        setAllProfiles(data as UserWithProfile[]);
-      } catch (err) {
-        console.error('Error fetching profiles:', err);
-      } finally {
-        setProfilesLoading(false);
-      }
-    };
-
-    if (isAdmin) {
-      fetchProfiles();
+      if (error) throw error;
+      setAllProfiles(data as UserWithProfile[]);
+    } catch (err) {
+      console.error('Error fetching profiles:', err);
+    } finally {
+      setProfilesLoading(false);
     }
-  }, [isAdmin]);
+  }, []);
+
+  useEffect(() => {
+    if (isAdmin) {
+      fetchAllProfiles();
+    }
+  }, [isAdmin, fetchAllProfiles]);
+
+  useLiveSync(['users', 'roles', 'teachers', 'students'], fetchAllProfiles, {
+    enabled: Boolean(isAdmin),
+  });
 
   const handleLogout = async () => {
     await signOut();
@@ -435,6 +641,11 @@ const AdminPanel = () => {
     );
   }
 
+  const roleConflicts = detectUserRoleConflicts(
+    allProfiles,
+    userRoles.map((r) => ({ id: r.id, user_id: r.user_id, role: r.role })),
+  );
+
   const handleAssignRole = async () => {
     if (!selectedUserId || !selectedRole) {
       toast.error('Please select user and role');
@@ -442,44 +653,136 @@ const AdminPanel = () => {
     }
 
     setIsSaving(true);
-    const { error } = await assignRole(selectedUserId, selectedRole);
-    
+    const { error } = await assignRole(selectedUserId, selectedRole, roleAssignReason || null);
+
     if (error) {
-      if (error.message.includes('duplicate')) {
-        toast.error('This user already holds this assigned role');
-      } else {
-        toast.error('Failed to assign role');
-      }
+      toast.error(error.message || 'Failed to assign role');
     } else {
-      toast.success('Role assigned successfully');
+      await fetchAllProfiles();
+      refetchTeachers();
+      emitSync(['users', 'roles', 'teachers']);
+      toast.success('Role assigned and synced cleanly');
       setIsAssignDialogOpen(false);
       setSelectedUserId('');
       setSelectedRole('student');
+      setRoleAssignReason('');
     }
     setIsSaving(false);
   };
 
   const handleUpdateRole = async (id: string, newRole: AppRole) => {
-    const { error } = await updateRole(id, newRole);
+    const { error } = await updateRole(id, newRole, 'Role updated via Admin Role Matrix');
     if (error) {
-      toast.error('Failed to update role');
+      toast.error(error.message || 'Failed to update role');
     } else {
-      toast.success('Role updated successfully');
+      await fetchAllProfiles();
+      refetchTeachers();
+      emitSync(['users', 'roles', 'teachers']);
+      toast.success('Role updated and synced');
     }
   };
 
-  const handleRemoveRole = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this role?')) return;
-    
-    const { error } = await removeRole(id);
-    if (error) {
-      toast.error('Failed to delete role');
-    } else {
-      toast.success('Role removed successfully');
+  const handleRemoveRole = (id: string) => {
+    const existing = userRoles.find(r => r.id === id);
+    setPendingConfirm({
+      title: 'Revoke Role & Permissions',
+      description: `Revoke "${existing?.role || ''}" permissions from ${existing?.profile?.full_name || existing?.profile?.email || 'this user'}? This immediately blocks all portal access.`,
+      confirmLabel: 'Revoke Permissions',
+      onConfirm: async () => {
+        const { error } = await removeRole(id, 'Revoked via Admin Role Matrix');
+        if (error) {
+          toast.error(error.message || 'Failed to revoke permissions');
+          return;
+        }
+        await fetchAllProfiles();
+        refetchTeachers();
+        emitSync(['users', 'roles', 'teachers']);
+        toast.success('Permissions revoked successfully');
+      },
+    });
+  };
+
+  const handleAccountLifecycleSubmit = async () => {
+    if (!statusModal) return;
+    setIsSaving(true);
+    try {
+      await setUserAccountStatusRpc({
+        targetUserId: statusModal.userId,
+        status: statusModal.targetStatus,
+        reason: statusReason || null,
+      });
+      toast.success(
+        statusModal.targetStatus === 'suspended'
+          ? `Account suspended: ${statusModal.email}`
+          : statusModal.targetStatus === 'revoked'
+            ? `Permissions revoked: ${statusModal.email}`
+            : `Account reactivated: ${statusModal.email}`,
+      );
+      setStatusModal(null);
+      setStatusReason('');
+      await Promise.all([fetchAllProfiles(), refetchRoles(), refetchTeachers()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to update account status');
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  // Add new teacher using edge function
+  const handleResolveConflict = async (userId: string, keepRole: AppRole) => {
+    setIsSaving(true);
+    try {
+      await resolveRoleConflictRpc({
+        targetUserId: userId,
+        keepRole,
+        reason: `Resolved conflicting role overlap to canonical role "${keepRole}"`,
+      });
+      toast.success(`Role conflict resolved (${keepRole})`);
+      await Promise.all([fetchAllProfiles(), refetchRoles(), refetchTeachers()]);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to resolve role conflict');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleCreateStaff = async () => {
+    if (!staffForm.full_name.trim() || !staffForm.email.trim()) {
+      toast.error('Full name and email are required');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const res = await provisionStaffAccount({
+        email: staffForm.email,
+        fullName: staffForm.full_name,
+        phone: staffForm.phone,
+        role: staffForm.role,
+      });
+      toast.success(
+        res.tempPassword
+          ? `${staffForm.role === 'admin' ? 'Admin' : 'Accountant'} account created. Temporary password: ${res.tempPassword}`
+          : `${staffForm.role === 'admin' ? 'Admin' : 'Accountant'} role provisioned for ${staffForm.email}`,
+        { duration: res.tempPassword ? 10000 : 4000 }
+      );
+      setIsStaffDialogOpen(false);
+      setCredentialsTarget({
+        userId: res.userId,
+        email: staffForm.email.trim(),
+        fullName: staffForm.full_name.trim(),
+        roleLabel: staffForm.role,
+        tempPassword: res.tempPassword,
+      });
+      setStaffForm({ full_name: '', email: '', phone: '', role: 'accountant' });
+      await fetchAllProfiles();
+      refetchRoles();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to create account');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  // Add new teacher using Neon onboarding
   const handleAddTeacher = async () => {
     if (!teacherForm.full_name.trim() || !teacherForm.email.trim()) {
       toast.error('Name and email are required');
@@ -488,26 +791,34 @@ const AdminPanel = () => {
 
     setIsSaving(true);
     try {
-      const { data, error } = await supabase.functions.invoke('invite-user', {
-        body: {
-          email: teacherForm.email.trim(),
-          full_name: teacherForm.full_name.trim(),
-          phone: teacherForm.phone.trim() || null,
-          role: 'teacher',
-          employee_id: teacherForm.employee_id.trim() || null,
-          designation: teacherForm.designation.trim() || 'Teacher',
-          department: teacherForm.department.trim() || null
-        }
+      const result = await onboardUserInNeon({
+        email: teacherForm.email.trim(),
+        full_name: teacherForm.full_name.trim(),
+        phone: teacherForm.phone.trim() || null,
+        role: 'teacher',
+        employee_id: teacherForm.employee_id.trim() || null,
+        designation: teacherForm.designation.trim() || 'Teacher',
+        department: teacherForm.department.trim() || null,
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      // Password is sent via email only for security
-      toast.success('Teacher added successfully. Password has been sent via email.');
-      
+      toast.success(result.message, { duration: result.temp_password ? 10000 : 4000 });
+      await logActivity('create', 'teacher', result.user_id ?? teacherForm.email, {
+        name: teacherForm.full_name.trim(),
+        email: teacherForm.email.trim(),
+      });
+      emitSync(['teachers', 'users', 'roles']);
+      setCredentialsTarget({
+        userId: result.user_id,
+        email: teacherForm.email.trim(),
+        fullName: teacherForm.full_name.trim(),
+        roleLabel: 'Faculty',
+        employeeOrRoll: teacherForm.employee_id.trim() || null,
+        tempPassword: result.temp_password,
+      });
       closeTeacherDialog();
       refetchTeachers();
+      refetchRoles();
+      fetchAllProfiles();
     } catch (err: any) {
       console.error('Error adding teacher:', err);
       toast.error(err.message || 'Failed to onboard teacher');
@@ -555,20 +866,34 @@ const AdminPanel = () => {
       }
 
       // Update teacher record
+      const deptVal = teacherForm.department.trim() || null;
+      const matchingTech = deptVal
+        ? technologies.find(
+            (t) => t.code === deptVal || t.name.toLowerCase() === deptVal.toLowerCase(),
+          )
+        : null;
       const { error: teacherError } = await supabase
         .from('teachers')
         .update({
           employee_id: teacherForm.employee_id.trim() || null,
           designation: teacherForm.designation.trim() || 'Teacher',
-          department: teacherForm.department.trim() || null
+          department: matchingTech?.name || deptVal,
+          department_code: matchingTech?.code || (deptVal ? normalizeTechnologyCode(deptVal) : null),
+          technology_id: matchingTech?.id || null,
         })
         .eq('id', editingTeacherId);
 
       if (teacherError) throw teacherError;
 
+      await logActivity('update', 'teacher', editingTeacherId, {
+        name: teacherForm.full_name.trim(),
+        email: teacherForm.email.trim(),
+      });
+      emitSync(['teachers', 'users']);
       toast.success('Teacher information updated successfully');
       closeTeacherDialog();
       refetchTeachers();
+      fetchAllProfiles();
     } catch (err: any) {
       console.error('Error updating teacher:', err);
       toast.error('Failed to update teacher record');
@@ -592,7 +917,7 @@ const AdminPanel = () => {
     });
   };
 
-  // Add new student using edge function
+  // Add new student using Neon onboarding
   const handleAddStudent = async () => {
     if (!studentForm.full_name.trim() || !studentForm.roll_number.trim()) {
       toast.error('Name and roll number are required');
@@ -602,33 +927,63 @@ const AdminPanel = () => {
     setIsSaving(true);
     try {
       const studentEmail = studentForm.email.trim() || `${studentForm.roll_number.trim()}@student.dpi`;
-      
-      const { data, error } = await supabase.functions.invoke('invite-user', {
-        body: {
-          email: studentEmail,
-          full_name: studentForm.full_name.trim(),
-          phone: studentForm.phone.trim() || null,
-          role: 'student',
-          roll_number: studentForm.roll_number.trim(),
-          registration_number: studentForm.registration_number.trim() || null,
-          technology: studentForm.technology || null,
-          semester: studentForm.semester || 1,
-          batch: studentForm.batch.trim() || null,
-          guardian_name: studentForm.guardian_name.trim() || null,
-          guardian_phone: studentForm.guardian_phone.trim() || null,
-          address: studentForm.address.trim() || null,
-          admission_gpa: studentForm.admission_gpa ? parseFloat(studentForm.admission_gpa) : null
-        }
+
+      const selectedBatchObj = academicBatches.find((b) => b.id === studentForm.batch_id);
+
+      const result = await onboardUserInNeon({
+        email: studentEmail,
+        full_name: studentForm.full_name.trim(),
+        phone: studentForm.phone.trim() || null,
+        role: 'student',
+        roll_number: studentForm.roll_number.trim(),
+        registration_number: studentForm.registration_number.trim() || null,
+        technology: studentForm.technology || null,
+        semester: studentForm.semester || 1,
+        batch: studentForm.batch.trim() || selectedBatchObj?.batch_code || null,
+        guardian_name: studentForm.guardian_name.trim() || null,
+        guardian_phone: studentForm.guardian_phone.trim() || null,
+        address: studentForm.address.trim() || null,
+        admission_gpa: studentForm.admission_gpa ? parseFloat(studentForm.admission_gpa) : null,
+        is_golden_a_plus: Boolean(studentForm.is_golden_a_plus && parseFloat(studentForm.admission_gpa || '0') >= 5),
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
+      if (result.profile_id && studentForm.technology) {
+        const { data: createdStu } = await supabase
+          .from('students')
+          .select('id')
+          .eq('profile_id', result.profile_id)
+          .maybeSingle();
+        if (createdStu?.id) {
+          await enrollStudentTermRpc({
+            studentId: createdStu.id,
+            technologyCode: studentForm.technology,
+            semester: studentForm.semester || 1,
+            sessionId: studentForm.session_id || selectedBatchObj?.session_id || null,
+            batchId: studentForm.batch_id || null,
+            sectionId: studentForm.section_id || null,
+            generateFees: studentForm.generate_fees,
+          });
+        }
+      }
 
-      // Password is sent via email only for security
-      toast.success('Student added successfully. Password has been sent via email.');
-      
+      toast.success(result.message, { duration: result.temp_password ? 10000 : 4000 });
+      await logActivity('create', 'student', result.user_id ?? studentEmail, {
+        name: studentForm.full_name.trim(),
+        email: studentEmail,
+      });
+      emitSync(['students', 'users', 'roles']);
+      setCredentialsTarget({
+        userId: result.user_id,
+        email: studentEmail,
+        fullName: studentForm.full_name.trim(),
+        roleLabel: 'Student',
+        employeeOrRoll: studentForm.roll_number.trim(),
+        tempPassword: result.temp_password,
+      });
       closeStudentDialog();
       refetchStudents();
+      refetchRoles();
+      fetchAllProfiles();
     } catch (err: any) {
       console.error('Error adding student:', err);
       toast.error(err.message || 'Failed to add student');
@@ -639,6 +994,8 @@ const AdminPanel = () => {
 
   // Edit student - open dialog with existing data
   const handleEditStudent = (student: any) => {
+    const matchedBatch = academicBatches.find((b) => b.id === student.batch_id) ||
+      academicBatches.find((b) => b.batch_code === student.batch && b.technology_code === normalizeTechnologyCode(student.technology));
     setEditingStudentId(student.id);
     setEditingStudentProfileId(student.profile?.id || null);
     setStudentForm({
@@ -647,13 +1004,18 @@ const AdminPanel = () => {
       phone: student.profile?.phone || '',
       roll_number: student.roll_number || '',
       registration_number: student.registration_number || '',
-      technology: student.technology || '',
+      technology: normalizeTechnologyCode(student.technology) || student.technology || '',
       semester: student.semester || 1,
-      batch: student.batch || '',
+      batch: student.batch || matchedBatch?.batch_code || '',
+      session_id: student.session_id || matchedBatch?.session_id || '',
+      batch_id: student.batch_id || matchedBatch?.id || '',
+      section_id: student.section_id || '',
+      generate_fees: false,
       guardian_name: student.guardian_name || '',
       guardian_phone: student.guardian_phone || '',
       address: student.address || '',
-      admission_gpa: student.admission_gpa ? String(student.admission_gpa) : ''
+      admission_gpa: student.admission_gpa ? String(student.admission_gpa) : '',
+      is_golden_a_plus: Boolean(student.is_golden_a_plus)
     });
     setIsStudentDialogOpen(true);
   };
@@ -667,6 +1029,7 @@ const AdminPanel = () => {
 
     setIsSaving(true);
     try {
+      const selectedBatchObj = academicBatches.find((b) => b.id === studentForm.batch_id);
       // Update profile
       if (editingStudentProfileId) {
         const { error: profileError } = await supabase
@@ -689,19 +1052,38 @@ const AdminPanel = () => {
           registration_number: studentForm.registration_number.trim() || null,
           technology: studentForm.technology || null,
           semester: studentForm.semester || 1,
-          batch: studentForm.batch.trim() || null,
+          batch: studentForm.batch.trim() || selectedBatchObj?.batch_code || null,
           guardian_name: studentForm.guardian_name.trim() || null,
           guardian_phone: studentForm.guardian_phone.trim() || null,
           address: studentForm.address.trim() || null,
-          admission_gpa: studentForm.admission_gpa ? parseFloat(studentForm.admission_gpa) : null
+          admission_gpa: studentForm.admission_gpa ? parseFloat(studentForm.admission_gpa) : null,
+          is_golden_a_plus: Boolean(studentForm.is_golden_a_plus && parseFloat(studentForm.admission_gpa || '0') >= 5)
         })
         .eq('id', editingStudentId);
 
       if (studentError) throw studentError;
 
+      if (editingStudentId && studentForm.technology) {
+        await enrollStudentTermRpc({
+          studentId: editingStudentId,
+          technologyCode: studentForm.technology,
+          semester: studentForm.semester || 1,
+          sessionId: studentForm.session_id || selectedBatchObj?.session_id || null,
+          batchId: studentForm.batch_id || null,
+          sectionId: studentForm.section_id || null,
+          generateFees: studentForm.generate_fees,
+        });
+      }
+
+      await logActivity('update', 'student', editingStudentId, {
+        name: studentForm.full_name.trim(),
+        email: studentForm.email.trim(),
+      });
+      emitSync(['students', 'users']);
       toast.success('Student information updated successfully');
       closeStudentDialog();
       refetchStudents();
+      fetchAllProfiles();
     } catch (err: any) {
       console.error('Error updating student:', err);
       toast.error('Failed to update student record');
@@ -724,63 +1106,83 @@ const AdminPanel = () => {
       technology: '',
       semester: 1,
       batch: '',
+      session_id: '',
+      batch_id: '',
+      section_id: '',
+      generate_fees: false,
       guardian_name: '',
       guardian_phone: '',
       address: '',
-      admission_gpa: ''
+      admission_gpa: '',
+      is_golden_a_plus: false
     });
   };
 
   // Soft-delete teacher
-  const handleDeleteTeacher = async (teacherId: string, profileId: string | null) => {
-    if (!confirm('Move this faculty member to Recycle Bin?')) return;
-    
-    try {
-      const { error } = await supabase
-        .from('teachers')
-        .update({ is_deleted: true, deleted_at: new Date().toISOString() })
-        .eq('id', teacherId);
+  const handleDeleteTeacher = (teacherId: string, _profileId: string | null) => {
+    const target = teachers.find(t => t.id === teacherId);
+    setPendingConfirm({
+      title: 'Move Teacher to Recycle Bin',
+      description: `Move ${target?.profile?.full_name || 'this faculty member'} to the Recycle Bin? You can restore them later.`,
+      confirmLabel: 'Move to Recycle Bin',
+      onConfirm: async () => {
+        const { error } = await supabase
+          .from('teachers')
+          .update({ is_deleted: true, deleted_at: new Date().toISOString() })
+          .eq('id', teacherId);
 
-      if (error) throw error;
-      toast.success('Teacher moved to Recycle Bin');
-      refetchTeachers();
-    } catch (err: any) {
-      toast.error('Failed to remove teacher');
-    }
+        if (error) {
+          toast.error('Failed to remove teacher');
+          return;
+        }
+        await logActivity('soft-delete', 'teacher', teacherId, {
+          name: target?.profile?.full_name,
+          email: target?.profile?.email,
+        });
+        emitSync(['teachers', 'recycle-bin', 'users']);
+        toast.success('Teacher moved to Recycle Bin');
+        refetchTeachers();
+      },
+    });
   };
 
   // Soft-delete student
-  const handleDeleteStudent = async (studentId: string) => {
-    if (!confirm('Move this student to Recycle Bin?')) return;
-    
-    try {
-      const { error } = await supabase
-        .from('students')
-        .update({ is_deleted: true, deleted_at: new Date().toISOString() })
-        .eq('id', studentId);
+  const handleDeleteStudent = (studentId: string) => {
+    const target = students.find(s => s.id === studentId);
+    setPendingConfirm({
+      title: 'Move Student to Recycle Bin',
+      description: `Move ${target?.profile?.full_name || 'this student'} (Roll: ${target?.roll_number || 'N/A'}) to the Recycle Bin? You can restore them later.`,
+      confirmLabel: 'Move to Recycle Bin',
+      onConfirm: async () => {
+        const { error } = await supabase
+          .from('students')
+          .update({ is_deleted: true, deleted_at: new Date().toISOString() })
+          .eq('id', studentId);
 
-      if (error) throw error;
-      toast.success('Student moved to Recycle Bin');
-      refetchStudents();
-    } catch (err: any) {
-      toast.error('Failed to remove student');
-    }
+        if (error) {
+          toast.error('Failed to remove student');
+          return;
+        }
+        await logActivity('soft-delete', 'student', studentId, {
+          name: target?.profile?.full_name,
+          email: target?.profile?.email,
+        });
+        emitSync(['students', 'recycle-bin', 'users']);
+        toast.success('Student moved to Recycle Bin');
+        refetchStudents();
+      },
+    });
   };
 
-  // Send password reset email
+  // Send password reset email via Neon Auth
   const handleSendPasswordReset = async (email: string, name: string) => {
     try {
-      const redirectUrl = `${window.location.origin}/auth`;
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: redirectUrl
-      });
-
-      if (error) throw error;
-      
-      toast.success(`${name} password reset link has been sent to email`, { duration: 5000 });
+      await requestNeonPasswordReset(email, `${window.location.origin}/auth`);
+      await logActivity('update', 'role', email, { action: 'password_reset_email', name, email });
+      toast.success(`Password reset link sent to ${email}`, { duration: 5000 });
     } catch (err: any) {
       console.error('Password reset error:', err);
-      toast.error('Failed to send password reset email');
+      toast.error(err.message || 'Failed to send password reset email');
     }
   };
 
@@ -985,6 +1387,10 @@ const AdminPanel = () => {
 
       if (error) throw error;
 
+      await logActivity('create', 'subject', subjectForm.code.trim(), {
+        name: subjectForm.name.trim(),
+        semester: subjectForm.semester,
+      });
       toast.success('Subject added successfully');
       closeSubjectDialog();
       refetchSubjects();
@@ -1036,6 +1442,10 @@ const AdminPanel = () => {
 
       if (error) throw error;
 
+      await logActivity('update', 'subject', editingSubjectId, {
+        name: subjectForm.name.trim(),
+        code: subjectForm.code.trim(),
+      });
       toast.success('Subject updated successfully');
       closeSubjectDialog();
       refetchSubjects();
@@ -1047,15 +1457,25 @@ const AdminPanel = () => {
     }
   };
 
-  const handleDeleteSubject = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this subject?')) return;
-    
-    const { error } = await deleteSubject(id);
-    if (error) {
-      toast.error('Failed to delete subject');
-    } else {
-      toast.success('Subject deleted successfully');
-    }
+  const handleDeleteSubject = (id: string) => {
+    const target = subjects.find(s => s.id === id);
+    setPendingConfirm({
+      title: 'Delete Subject',
+      description: `Deactivate and remove "${target?.code} - ${target?.name}" from active curriculum?`,
+      confirmLabel: 'Delete Subject',
+      onConfirm: async () => {
+        const { error } = await deleteSubject(id);
+        if (error) {
+          toast.error('Failed to delete subject');
+          return;
+        }
+        await logActivity('delete', 'subject', id, {
+          name: target?.name,
+          code: target?.code,
+        });
+        toast.success('Subject deleted successfully');
+      },
+    });
   };
 
   const closeSubjectDialog = () => {
@@ -1101,356 +1521,641 @@ const AdminPanel = () => {
   const userName = profile?.full_name || user?.email?.split('@')[0] || 'Administrator';
 
   return (
-    <div className="min-h-screen bg-background">
-      <Sidebar userRole="admin" userName={userName} onLogout={handleLogout} />
-      
-      <div className="ml-[260px] transition-all duration-300">
-        <main className="container mx-auto px-6 py-8">
-          {/* Header */}
-          <div className="mb-8">
-            <div className="flex items-center gap-3 mb-2">
-              <div className="h-12 w-12 rounded-xl gradient-primary flex items-center justify-center">
-                <Shield className="w-6 h-6 text-primary-foreground" />
+    <DashboardLayout>
+      <div className="w-full min-w-0 space-y-5 animate-fade-in">
+        {/* Page Header */}
+        <div className="space-y-3 min-w-0">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 mb-1">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.06em] text-primary">
+                  <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                  System Administration
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Live Sync
+                </span>
               </div>
-              <div>
-                <h1 className="text-3xl font-bold text-foreground">Admin Panel</h1>
-                <p className="text-muted-foreground text-sm">System administration and institution management</p>
-              </div>
+              <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+                Institution Control Center
+              </h1>
+              <p className="text-sm text-muted-foreground mt-0.5">
+                Manage access permissions, faculty, student cohorts, curriculum, and system logs.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs font-medium"
+                onClick={() => {
+                  emitSync('all');
+                  toast.success('Synced all portal data');
+                }}
+              >
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                Sync Now
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs font-medium"
+                onClick={() => setIsStaffDialogOpen(true)}
+              >
+                <UserPlus className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+                Add Staff
+              </Button>
+              <Button
+                size="sm"
+                className="h-8 text-xs font-medium"
+                onClick={() => {
+                  setSelectedUserId('');
+                  setIsAssignDialogOpen(true);
+                }}
+              >
+                <Plus className="w-3.5 h-3.5 mr-1.5" strokeWidth={1.75} />
+                Assign Role
+              </Button>
             </div>
           </div>
 
-          {/* Stats */}
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-4 mb-8">
-            <Card
-              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-primary/50 ${roleFilter === 'all' && activeTab === 'users' ? 'ring-2 ring-primary' : ''}`}
-              onClick={() => { setRoleFilter('all'); handleTabChange('users'); }}
+          {/* Connected Portal Quick Links */}
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/attendance')}
             >
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-primary">{stats.totalUsers}</p>
-                <p className="text-xs text-muted-foreground font-medium">Total Users</p>
-              </CardContent>
-            </Card>
-            <Card
-              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-destructive/50 ${roleFilter === 'admin' ? 'ring-2 ring-destructive' : ''}`}
-              onClick={() => { setRoleFilter('admin'); handleTabChange('users'); }}
+              <ClipboardCheck className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Attendance ({attendanceRateBadge})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/coursework')}
             >
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-destructive">{stats.admins}</p>
-                <p className="text-xs text-muted-foreground font-medium">Admins</p>
-              </CardContent>
-            </Card>
-            <Card
-              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-amber-400 ${activeTab === 'teachers' ? 'ring-2 ring-amber-500' : ''}`}
-              onClick={() => { handleTabChange('teachers'); }}
+              <ClipboardList className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Coursework ({courseworkCountBadge})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/materials')}
             >
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-amber-600">{stats.teachers}</p>
-                <p className="text-xs text-muted-foreground font-medium">Teachers</p>
-              </CardContent>
-            </Card>
-            <Card
-              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-emerald-400 ${activeTab === 'students' ? 'ring-2 ring-emerald-500' : ''}`}
-              onClick={() => { handleTabChange('students'); }}
+              <BookOpen className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Materials ({materialsCountBadge})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/assessment-marks')}
             >
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-emerald-600">{stats.students}</p>
-                <p className="text-xs text-muted-foreground font-medium">Students</p>
-              </CardContent>
-            </Card>
-            <Card className="bg-white border-slate-200 shadow-sm">
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-indigo-600">{stats.technologies}</p>
-                <p className="text-xs text-muted-foreground font-medium">Technologies</p>
-              </CardContent>
-            </Card>
-            <Card 
-              className={`bg-white border-slate-200 shadow-sm cursor-pointer transition-all hover:border-blue-400 ${activeTab === 'subjects' ? 'ring-2 ring-blue-500' : ''}`}
-              onClick={() => handleTabChange('subjects')}
+              <FileSpreadsheet className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Assessments ({assessmentsCountBadge})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/teacher-performance')}
             >
-              <CardContent className="pt-4 pb-4 text-center">
-                <p className="text-2xl font-bold text-slate-800">{stats.subjects}</p>
-                <p className="text-xs text-muted-foreground font-medium">Subjects</p>
-              </CardContent>
-            </Card>
+              <BarChart3 className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Reports &amp; Analytics
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 px-2.5 text-xs font-medium"
+              onClick={() => navigate('/accounts')}
+            >
+              <Wallet className="w-3.5 h-3.5 mr-1.5 text-muted-foreground" strokeWidth={1.75} />
+              Accounts
+            </Button>
           </div>
+        </div>
 
-          {/* Tabs */}
-          <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
-             <TabsList className="grid w-full grid-cols-4 lg:grid-cols-9 lg:w-auto lg:inline-grid">
-              <TabsTrigger value="users" className="gap-2">
-                <Users className="w-4 h-4" />
-                Users
-              </TabsTrigger>
-              <TabsTrigger value="roles" className="gap-2">
-                <Shield className="w-4 h-4" />
-                Roles
-              </TabsTrigger>
-              <TabsTrigger value="teachers" className="gap-2">
-                <UsersRound className="w-4 h-4" />
-                Teachers
-              </TabsTrigger>
-              <TabsTrigger value="students" className="gap-2">
-                <GraduationCap className="w-4 h-4" />
-                Students
-              </TabsTrigger>
-              <TabsTrigger value="subjects" className="gap-2">
-                <BookOpen className="w-4 h-4" />
-                Subjects
-              </TabsTrigger>
-              <TabsTrigger value="notifications" className="gap-2">
-                <Bell className="w-4 h-4" />
-                Notifications
-              </TabsTrigger>
-              <TabsTrigger value="recycle-bin" className="gap-2">
-                <RotateCcw className="w-4 h-4" />
-                Recycle Bin
-              </TabsTrigger>
-              <TabsTrigger value="activity-log" className="gap-2">
-                <ClipboardList className="w-4 h-4" />
-                Activity Log
-              </TabsTrigger>
-              <TabsTrigger value="realtime-audit" className="gap-2">
-                <ClipboardList className="w-4 h-4" />
-                Realtime Audit
-              </TabsTrigger>
-            </TabsList>
+        {/* Precision Metric Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          {[
+            {
+              key: 'all-users',
+              label: 'Total Users',
+              value: stats.totalUsers,
+              icon: Users,
+              active: roleFilter === 'all' && activeTab === 'users',
+              onClick: () => { setRoleFilter('all'); handleTabChange('users'); },
+            },
+            {
+              key: 'admins',
+              label: 'Administrators',
+              value: stats.admins,
+              icon: Shield,
+              active: roleFilter === 'admin' && activeTab === 'users',
+              onClick: () => { setRoleFilter('admin'); handleTabChange('users'); },
+            },
+            {
+              key: 'teachers',
+              label: 'Faculty',
+              value: stats.teachers,
+              icon: UserCheck,
+              active: activeTab === 'teachers',
+              onClick: () => handleTabChange('teachers'),
+            },
+            {
+              key: 'students',
+              label: 'Students',
+              value: stats.students,
+              icon: GraduationCap,
+              active: activeTab === 'students',
+              onClick: () => handleTabChange('students'),
+            },
+            {
+              key: 'technologies',
+              label: 'Departments',
+              value: stats.technologies,
+              icon: Building2,
+              active: activeTab === 'structure',
+              onClick: () => handleTabChange('structure'),
+            },
+            {
+              key: 'subjects',
+              label: 'Subjects',
+              value: stats.subjects,
+              icon: BookOpen,
+              active: activeTab === 'subjects',
+              onClick: () => handleTabChange('subjects'),
+            },
+          ].map((metric) => {
+            const Icon = metric.icon;
+            const clickable = Boolean(metric.onClick);
+            return (
+              <button
+                key={metric.key}
+                type="button"
+                onClick={metric.onClick}
+                disabled={!clickable}
+                className={cn(
+                  'surface-card p-3.5 text-left transition-all duration-150',
+                  clickable && 'cursor-pointer hover:border-primary/40 hover:-translate-y-[1px]',
+                  !clickable && 'cursor-default',
+                  metric.active && 'border-primary/50 bg-primary/[0.03]'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-medium text-muted-foreground truncate">
+                    {metric.label}
+                  </span>
+                  <Icon
+                    className={cn(
+                      'w-3.5 h-3.5 shrink-0',
+                      metric.active ? 'text-primary' : 'text-muted-foreground/70'
+                    )}
+                    strokeWidth={1.75}
+                  />
+                </div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                    {metric.value}
+                  </span>
+                  {metric.active && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-primary shrink-0" />
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
 
-            {/* Users Tab */}
-            <TabsContent value="users">
-              <Card className="glass-card">
-                <CardHeader>
-                  <div className="flex items-center justify-between flex-wrap gap-4">
-                    <div>
-                      <CardTitle>All Users</CardTitle>
-                      <CardDescription>All registered users across the system</CardDescription>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="relative w-64">
-                        <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                        <Input
-                          placeholder="Search by name or email..."
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          className="pl-10"
-                        />
-                      </div>
-                      <Select value={roleFilter} onValueChange={(v) => setRoleFilter(v as typeof roleFilter)}>
-                        <SelectTrigger className="w-40">
-                          <SelectValue placeholder="Filter by Role" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="all">All Roles</SelectItem>
-                          <SelectItem value="admin">Admin</SelectItem>
-                          <SelectItem value="teacher">Teacher</SelectItem>
-                          <SelectItem value="student">Student</SelectItem>
-                          <SelectItem value="accountant">Accountant</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
+        {/* Admin Workspace Section Navigation */}
+        <div className="flex flex-wrap gap-1.5 border-b border-border/60 pb-3">
+          {[
+            { id: 'users', label: 'Users & Access', icon: Users },
+            { id: 'roles', label: 'Role Matrix & HODs', icon: KeyRound },
+            { id: 'structure', label: 'Depts, Sessions & Batches', icon: Building2 },
+            { id: 'teachers', label: 'Faculty', icon: UserCheck },
+            { id: 'students', label: 'Students & Admission', icon: GraduationCap },
+            { id: 'subjects', label: 'Subjects', icon: BookOpen },
+            { id: 'approvals', label: 'Approvals Queue', icon: CheckCircle2 },
+            {
+              id: 'legacy-mappings',
+              label: `Legacy Review (${academicMappingReviews.filter((r) => r.status === 'pending_review').length})`,
+              icon: FileWarning,
+            },
+            { id: 'settings', label: 'Institutional Settings', icon: Settings },
+            { id: 'activity-log', label: 'Admin Audit Logs', icon: FileText },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <Button
+                key={item.id}
+                type="button"
+                variant={active ? 'default' : 'outline'}
+                size="sm"
+                data-testid={`admin-nav-${item.id}`}
+                className="h-8 text-xs gap-1.5"
+                onClick={() => handleTabChange(item.id)}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {item.label}
+              </Button>
+            );
+          })}
+        </div>
+
+        {/* Active Section View (controlled via Sidebar & KPI Strip) */}
+        <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">
+
+          {/* Users Tab */}
+          <TabsContent value="users" className="mt-0 space-y-4">
+            {roleConflicts.length > 0 && (
+              <Card className="border-amber-500/40 bg-amber-500/10" data-testid="role-conflicts-banner">
+                <CardHeader className="py-3 px-4">
+                  <CardTitle className="text-sm flex items-center gap-2 text-amber-800 dark:text-amber-200">
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                    Conflicting User Roles Detected ({roleConflicts.length})
+                  </CardTitle>
+                  <CardDescription className="text-xs text-amber-800/80 dark:text-amber-300/80">
+                    Resolve multi-role overlaps or profile/RBAC mismatches to enforce least-privilege isolation.
+                  </CardDescription>
                 </CardHeader>
-                <CardContent>
-                  {profilesLoading ? (
-                    <div className="flex justify-center py-8">
-                      <Loader2 className="w-6 h-6 animate-spin text-primary" />
+                <CardContent className="px-4 pb-3 space-y-2">
+                  {roleConflicts.map((conflict) => (
+                    <div
+                      key={conflict.userId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/30 bg-background/80 px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <span className="font-semibold">{conflict.fullName}</span>{' '}
+                        <span className="font-mono text-muted-foreground">({conflict.email})</span>
+                        <span className="ml-2 text-amber-700 dark:text-amber-300">
+                          [{conflict.conflictType.replace(/_/g, ' ')}] Profile: {conflict.profileRole} | Roles:{' '}
+                          {conflict.assignedRoles.join(', ') || 'none'}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        className="h-7 text-xs"
+                        disabled={isSaving}
+                        onClick={() => handleResolveConflict(conflict.userId, conflict.suggestedCanonicalRole)}
+                      >
+                        Resolve → {roleLabels[conflict.suggestedCanonicalRole]}
+                      </Button>
                     </div>
-                  ) : (
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>Name</TableHead>
-                          <TableHead>Email</TableHead>
-                          <TableHead>Profile Role</TableHead>
-                          <TableHead>System Role</TableHead>
-                          <TableHead className="text-right">Actions</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {filteredProfiles.map((userProfile) => {
-                          const assignedRole = userRoles.find(r => r.user_id === userProfile.user_id);
-                          return (
-                            <TableRow key={userProfile.id}>
-                              <TableCell className="font-medium">{userProfile.full_name}</TableCell>
-                              <TableCell>{userProfile.email}</TableCell>
-                              <TableCell>
-                                <Badge variant="outline">{userProfile.role}</Badge>
-                              </TableCell>
-                              <TableCell>
-                                {assignedRole ? (
-                                  <Badge className={
-                                    assignedRole.role === 'admin' ? 'bg-destructive' :
-                                    assignedRole.role === 'teacher' ? 'bg-secondary' :
-                                    assignedRole.role === 'accountant' ? 'bg-warning' : 'bg-success'
-                                  }>
-                                    {roleLabels[assignedRole.role]}
-                                  </Badge>
-                                ) : (
-                                  <span className="text-muted-foreground text-sm">Not Assigned</span>
-                                )}
-                              </TableCell>
-                              <TableCell className="text-right space-x-1">
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+            <Card className="surface-card overflow-hidden">
+              <CardHeader className="border-b border-border/60 py-4 px-5">
+                <div className="flex items-center justify-between flex-wrap gap-3">
+                  <div>
+                    <CardTitle className="text-base font-semibold">Directory & Access</CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      {filteredProfiles.length} of {allProfiles.length} registered accounts
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-60 sm:w-64">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
+                      <Input
+                        placeholder="Search name or email..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="pl-8 h-8 text-xs"
+                      />
+                    </div>
+                    <Select value={roleFilter} onValueChange={(v) => setRoleFilter(v as typeof roleFilter)}>
+                      <SelectTrigger className="w-36 h-8 text-xs">
+                        <SelectValue placeholder="Filter by Role" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">All Roles</SelectItem>
+                        <SelectItem value="admin">Administrator</SelectItem>
+                        <SelectItem value="hod">Head of Department</SelectItem>
+                        <SelectItem value="teacher">Faculty</SelectItem>
+                        <SelectItem value="student">Student</SelectItem>
+                        <SelectItem value="accountant">Accountant</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {profilesLoading ? (
+                  <div className="flex justify-center py-12">
+                    <Loader2 className="w-5 h-5 animate-spin text-primary" />
+                  </div>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="bg-muted/30 hover:bg-muted/30">
+                        <TableHead className="text-xs font-medium pl-5">Member</TableHead>
+                        <TableHead className="text-xs font-medium">Access Role</TableHead>
+                        <TableHead className="text-xs font-medium">Account Status</TableHead>
+                        <TableHead className="text-xs font-medium">Profile Sync</TableHead>
+                        <TableHead className="text-right text-xs font-medium pr-5">Actions</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {filteredProfiles.map((userProfile) => {
+                        const assignedRole = userRoles.find(r => r.user_id === userProfile.user_id);
+                        const { background, text } = getAvatarColor(userProfile.full_name || userProfile.email);
+                        const rolesMatch = !assignedRole || assignedRole.role === userProfile.role;
+                        const acctStatus = normalizeAccountStatus(userProfile.account_status);
+                        const isSelf = userProfile.user_id === user?.id;
+                        return (
+                          <TableRow key={userProfile.id} className="group hover:bg-muted/30 transition-colors">
+                            <TableCell className="pl-5 py-3">
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className="h-8 w-8 rounded-full flex items-center justify-center shrink-0 text-xs font-semibold"
+                                  style={{ backgroundColor: background, color: text }}
+                                >
+                                  {getInitials(userProfile.full_name || userProfile.email)}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-foreground truncate">
+                                    {userProfile.full_name}
+                                  </p>
+                                  <p className="text-xs text-muted-foreground font-mono truncate">
+                                    {userProfile.email}
+                                  </p>
+                                </div>
+                              </div>
+                            </TableCell>
+                            <TableCell className="py-3">
+                              {assignedRole ? (
+                                <RolePill role={assignedRole.role} />
+                              ) : (
+                                <span className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-0.5 text-xs text-muted-foreground">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />
+                                  Unassigned
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="py-3">
+                              <Badge
+                                variant={acctStatus === 'active' ? 'outline' : 'destructive'}
+                                data-testid={`user-status-${userProfile.email}`}
+                                className={
+                                  acctStatus === 'active'
+                                    ? 'border-emerald-500/30 text-emerald-700 dark:text-emerald-300 bg-emerald-500/10'
+                                    : ''
+                                }
+                              >
+                                {formatAccountStatusLabel(acctStatus)}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="py-3">
+                              {rolesMatch ? (
+                                <span className="text-xs text-muted-foreground capitalize">
+                                  Synced ({userProfile.role})
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400 font-medium">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                                  Profile: {userProfile.role}
+                                </span>
+                              )}
+                            </TableCell>
+                            <TableCell className="text-right pr-5 py-3">
+                              <div className="inline-flex items-center gap-1">
                                 <Button
-                                  variant="outline"
+                                  variant="ghost"
                                   size="sm"
-                                  className="h-8 text-xs border-slate-200 hover:bg-slate-50"
+                                  className="h-7 px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground"
+                                  disabled={isSelf}
                                   onClick={() => {
                                     setSelectedUserId(userProfile.user_id);
+                                    if (assignedRole) setSelectedRole(assignedRole.role);
                                     setIsAssignDialogOpen(true);
                                   }}
                                 >
-                                  <Shield className="w-3.5 h-3.5 mr-1 text-primary" />
-                                  Assign Role
+                                  <KeyRound className="w-3.5 h-3.5 mr-1.5" strokeWidth={1.75} />
+                                  Role
+                                </Button>
+                                {acctStatus === 'active' ? (
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 w-7 p-0 text-amber-600 hover:bg-amber-500/10"
+                                      disabled={isSelf}
+                                      data-testid={`suspend-user-${userProfile.email}`}
+                                      title={isSelf ? 'Cannot suspend own admin account' : 'Suspend Account'}
+                                      onClick={() => {
+                                        setStatusReason('');
+                                        setStatusModal({
+                                          userId: userProfile.user_id,
+                                          email: userProfile.email,
+                                          fullName: userProfile.full_name,
+                                          targetStatus: 'suspended',
+                                        });
+                                      }}
+                                    >
+                                      <Ban className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 w-7 p-0 text-rose-600 hover:bg-rose-500/10"
+                                      disabled={isSelf}
+                                      data-testid={`revoke-user-${userProfile.email}`}
+                                      title={isSelf ? 'Cannot revoke own admin permissions' : 'Revoke Permissions'}
+                                      onClick={() => {
+                                        setStatusReason('');
+                                        setStatusModal({
+                                          userId: userProfile.user_id,
+                                          email: userProfile.email,
+                                          fullName: userProfile.full_name,
+                                          targetStatus: 'revoked',
+                                        });
+                                      }}
+                                    >
+                                      <ShieldOff className="w-3.5 h-3.5" strokeWidth={1.75} />
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 px-2 text-xs text-emerald-600 hover:bg-emerald-500/10"
+                                    disabled={isSelf}
+                                    data-testid={`reactivate-user-${userProfile.email}`}
+                                    title="Reactivate Account"
+                                    onClick={() => {
+                                      setStatusReason('');
+                                      setStatusModal({
+                                        userId: userProfile.user_id,
+                                        email: userProfile.email,
+                                        fullName: userProfile.full_name,
+                                        targetStatus: 'active',
+                                      });
+                                    }}
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5 mr-1" strokeWidth={1.75} />
+                                    Activate
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
+                                  title="Login Credentials / Set Temporary Password"
+                                  onClick={() => setCredentialsTarget({
+                                    userId: userProfile.user_id,
+                                    email: userProfile.email,
+                                    fullName: userProfile.full_name,
+                                    roleLabel: assignedRole?.role || userProfile.role,
+                                  })}
+                                >
+                                  <Mail className="w-3.5 h-3.5" strokeWidth={1.75} />
                                 </Button>
                                 <Button
                                   variant="ghost"
                                   size="sm"
-                                  className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
-                                  disabled={userProfile.user_id === user?.id}
-                                  title={userProfile.user_id === user?.id ? "Cannot delete own admin account" : "Delete User Account"}
+                                  className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                                  disabled={isSelf}
+                                  title={isSelf ? "Cannot delete own admin account" : "Delete User Account"}
                                   onClick={() => setUserToDelete({
                                     id: userProfile.user_id,
                                     email: userProfile.email,
                                     name: userProfile.full_name
                                   })}
                                 >
-                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                                 </Button>
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
-                      </TableBody>
-                    </Table>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-
-            {/* Roles Tab */}
-            <TabsContent value="roles">
-              <Card className="glass-card">
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <CardTitle>Role Management</CardTitle>
-                      <CardDescription>Assigned system security roles</CardDescription>
-                    </div>
-                    <Dialog open={isAssignDialogOpen} onOpenChange={setIsAssignDialogOpen}>
-                      <DialogTrigger asChild>
-                        <Button className="gradient-primary text-primary-foreground">
-                          <Plus className="w-4 h-4 mr-2" />
-                          Assign New Role
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Assign Role</DialogTitle>
-                        </DialogHeader>
-                        <div className="space-y-4 py-4">
-                          <div className="space-y-2">
-                            <Label>User</Label>
-                            <Select value={selectedUserId} onValueChange={setSelectedUserId}>
-                              <SelectTrigger>
-                                <SelectValue placeholder="Select User" />
-                              </SelectTrigger>
-                              <SelectContent className="bg-popover max-h-60">
-                                {allProfiles.map(p => (
-                                  <SelectItem key={p.user_id} value={p.user_id}>
-                                    {p.full_name} ({p.email})
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="space-y-2">
-                            <Label>Role</Label>
-                            <Select value={selectedRole} onValueChange={(v) => setSelectedRole(v as AppRole)}>
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent className="bg-popover">
-                                <SelectItem value="admin">Admin</SelectItem>
-                                <SelectItem value="teacher">Teacher</SelectItem>
-                                <SelectItem value="student">Student</SelectItem>
-                                <SelectItem value="accountant">Accountant</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setIsAssignDialogOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button onClick={handleAssignRole} disabled={isSaving}>
-                            {isSaving && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-                            Assign Role
-                          </Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>User</TableHead>
-                        <TableHead>Email</TableHead>
-                        <TableHead>Role</TableHead>
-                        <TableHead>Assigned Date</TableHead>
-                        <TableHead className="text-right">Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {userRoles.map((ur) => (
-                        <TableRow key={ur.id}>
-                          <TableCell className="font-medium">
-                            {ur.profile?.full_name || 'N/A'}
-                          </TableCell>
-                          <TableCell>{ur.profile?.email || 'N/A'}</TableCell>
-                          <TableCell>
-                            <Select
-                              value={ur.role}
-                              onValueChange={(v) => handleUpdateRole(ur.id, v as AppRole)}
-                            >
-                              <SelectTrigger className="w-32">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent className="bg-popover">
-                                <SelectItem value="admin">Admin</SelectItem>
-                                <SelectItem value="teacher">Teacher</SelectItem>
-                                <SelectItem value="student">Student</SelectItem>
-                                <SelectItem value="accountant">Accountant</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </TableCell>
-                          <TableCell>
-                            {new Date(ur.created_at).toLocaleDateString('bn-BD')}
-                          </TableCell>
-                          <TableCell className="text-right">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="text-destructive hover:text-destructive"
-                              onClick={() => handleRemoveRole(ur.id)}
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })}
+                      {filteredProfiles.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={5} className="text-center py-10 text-sm text-muted-foreground">
+                            No matching accounts found.
                           </TableCell>
                         </TableRow>
-                      ))}
+                      )}
                     </TableBody>
                   </Table>
-                </CardContent>
-              </Card>
-            </TabsContent>
+                )}
+              </CardContent>
+            </Card>
+          </TabsContent>
+
+          {/* Roles Tab */}
+          <TabsContent value="roles" className="mt-0 space-y-4">
+            <HodLeadershipPanel
+              onUpdated={() => {
+                refetchTeachers();
+                refetchRoles();
+                fetchAllProfiles();
+              }}
+            />
+            <Card className="surface-card overflow-hidden">
+              <CardHeader className="border-b border-border/60 py-4 px-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <CardTitle className="text-base font-semibold">Role Matrix</CardTitle>
+                    <CardDescription className="text-xs mt-0.5">
+                      Explicit RBAC assignments governing portal access
+                    </CardDescription>
+                  </div>
+                  <Button
+                    size="sm"
+                    className="h-8 text-xs font-medium"
+                    onClick={() => {
+                      setSelectedUserId('');
+                      setIsAssignDialogOpen(true);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5 mr-1.5" strokeWidth={1.75} />
+                    Assign Role
+                  </Button>
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                <Table>
+                  <TableHeader>
+                    <TableRow className="bg-muted/30 hover:bg-muted/30">
+                      <TableHead className="text-xs font-medium pl-5">Member</TableHead>
+                      <TableHead className="text-xs font-medium">Assigned Role</TableHead>
+                      <TableHead className="text-xs font-medium">Assigned On</TableHead>
+                      <TableHead className="text-right text-xs font-medium pr-5">Actions</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {userRoles.map((ur) => (
+                      <TableRow key={ur.id} className="hover:bg-muted/30 transition-colors">
+                        <TableCell className="pl-5 py-3">
+                          <div>
+                            <p className="text-sm font-medium text-foreground">{ur.profile?.full_name || 'N/A'}</p>
+                            <p className="text-xs text-muted-foreground font-mono">{ur.profile?.email || 'N/A'}</p>
+                          </div>
+                        </TableCell>
+                        <TableCell className="py-3">
+                          <Select
+                            value={ur.role}
+                            onValueChange={(v) => handleUpdateRole(ur.id, v as AppRole)}
+                          >
+                            <SelectTrigger className="w-36 h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent className="bg-popover">
+                              <SelectItem value="admin">Administrator</SelectItem>
+                              <SelectItem value="hod">Head of Department</SelectItem>
+                              <SelectItem value="teacher">Faculty</SelectItem>
+                              <SelectItem value="student">Student</SelectItem>
+                              <SelectItem value="accountant">Accountant</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </TableCell>
+                        <TableCell className="py-3 text-xs text-muted-foreground tabular-nums">
+                          {new Date(ur.created_at).toLocaleDateString('en-US', {
+                            month: 'short',
+                            day: 'numeric',
+                            year: 'numeric',
+                          })}
+                        </TableCell>
+                        <TableCell className="text-right pr-5 py-3">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                            onClick={() => handleRemoveRole(ur.id)}
+                            title="Revoke role"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+          </TabsContent>
 
 {/* Teachers Tab */}
             <TabsContent value="teachers" className="space-y-4">
+              <HodLeadershipPanel
+                onUpdated={() => {
+                  refetchTeachers();
+                  refetchRoles();
+                  fetchAllProfiles();
+                }}
+              />
               <BulkImport type="teacher" />
               <Card className="glass-card">
                 <CardHeader>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <CardTitle>Teacher Directory</CardTitle>
                       <CardDescription>Total {teachers.length} faculty member(s)</CardDescription>
@@ -1492,11 +2197,12 @@ const AdminPanel = () => {
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
-                      <Dialog open={isTeacherDialogOpen} onOpenChange={(open) => !open && closeTeacherDialog()}>
+                      <Dialog open={isTeacherDialogOpen} onOpenChange={(open) => open ? setIsTeacherDialogOpen(true) : closeTeacherDialog()}>
                         <DialogTrigger asChild>
                           <Button className="gradient-primary text-primary-foreground" onClick={() => {
                             setEditingTeacherId(null);
                             setEditingTeacherProfileId(null);
+                            setIsTeacherDialogOpen(true);
                           }}>
                             <UserPlus className="w-4 h-4 mr-2" />
                             Add Faculty Member
@@ -1655,11 +2361,13 @@ const AdminPanel = () => {
                                   variant="ghost" 
                                   size="sm"
                                   className="h-8 w-8 p-0"
-                                  title="Send Password Reset Email"
-                                  onClick={() => handleSendPasswordReset(
-                                    teacher.profile?.email || '', 
-                                    teacher.profile?.full_name || 'Teacher'
-                                  )}
+                                  title="Credentials & Temporary Password"
+                                  onClick={() => setCredentialsTarget({
+                                    email: teacher.profile?.email || '',
+                                    fullName: teacher.profile?.full_name || 'Teacher',
+                                    roleLabel: teacher.designation || 'Faculty',
+                                    employeeOrRoll: teacher.employee_id,
+                                  })}
                                 >
                                   <KeyRound className="w-3.5 h-3.5 text-warning" />
                                 </Button>
@@ -1751,7 +2459,7 @@ const AdminPanel = () => {
               <BulkImport type="student" />
               <Card className="glass-card">
                 <CardHeader>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <CardTitle>Student Directory</CardTitle>
                       <CardDescription>Total {students.length} enrolled student(s)</CardDescription>
@@ -1793,11 +2501,12 @@ const AdminPanel = () => {
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
-                      <Dialog open={isStudentDialogOpen} onOpenChange={(open) => !open && closeStudentDialog()}>
+                      <Dialog open={isStudentDialogOpen} onOpenChange={(open) => open ? setIsStudentDialogOpen(true) : closeStudentDialog()}>
                         <DialogTrigger asChild>
                           <Button className="gradient-primary text-primary-foreground" onClick={() => {
                             setEditingStudentId(null);
                             setEditingStudentProfileId(null);
+                            setIsStudentDialogOpen(true);
                           }}>
                             <UserPlus className="w-4 h-4 mr-2" />
                             Add Student
@@ -1862,8 +2571,8 @@ const AdminPanel = () => {
                                 </SelectTrigger>
                                 <SelectContent className="bg-popover">
                                   {technologies.map(tech => (
-                                    <SelectItem key={tech.id} value={tech.name_bn}>
-                                      {tech.name_bn}
+                                    <SelectItem key={tech.id} value={tech.code}>
+                                      {tech.code} — {tech.name}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
@@ -1881,19 +2590,78 @@ const AdminPanel = () => {
                                 <SelectContent className="bg-popover">
                                   {[1, 2, 3, 4, 5, 6, 7, 8].map(sem => (
                                     <SelectItem key={sem} value={String(sem)}>
-                                      {sem}th Semester
+                                      {formatSemesterLabel(sem)}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
                               </Select>
                             </div>
                             <div className="space-y-2">
-                              <Label>Batch</Label>
+                              <Label>Batch Code</Label>
                               <Input
-                                placeholder="2024"
+                                placeholder="2026"
                                 value={studentForm.batch}
                                 onChange={(e) => setStudentForm({...studentForm, batch: e.target.value})}
                               />
+                            </div>
+                            <div className="space-y-2">
+                              <Label>Cohort Batch (Enrollment)</Label>
+                              <Select
+                                value={studentForm.batch_id || 'none'}
+                                onValueChange={(v) => {
+                                  const b = academicBatches.find((item) => item.id === v);
+                                  setStudentForm({
+                                    ...studentForm,
+                                    batch_id: v === 'none' ? '' : v,
+                                    session_id: b?.session_id || studentForm.session_id,
+                                    batch: b?.batch_code || studentForm.batch,
+                                    section_id: '',
+                                  });
+                                }}
+                              >
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Optional cohort batch" />
+                                </SelectTrigger>
+                                <SelectContent className="bg-popover">
+                                  <SelectItem value="none">Unspecified</SelectItem>
+                                  {academicBatches
+                                    .filter((b) => !studentForm.technology || b.technology_code === studentForm.technology)
+                                    .map((b) => (
+                                      <SelectItem key={b.id} value={b.id}>
+                                        {b.name} ({b.batch_code})
+                                      </SelectItem>
+                                    ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="space-y-2">
+                              <Label>Section</Label>
+                              <Select
+                                value={studentForm.section_id || 'none'}
+                                onValueChange={(v) => setStudentForm({ ...studentForm, section_id: v === 'none' ? '' : v })}
+                              >
+                                <SelectTrigger>
+                                  <SelectValue placeholder="Optional section" />
+                                </SelectTrigger>
+                                <SelectContent className="bg-popover">
+                                  <SelectItem value="none">No Section</SelectItem>
+                                  {academicSections
+                                    .filter((sec) => !studentForm.batch_id || sec.batch_id === studentForm.batch_id)
+                                    .map((sec) => (
+                                      <SelectItem key={sec.id} value={sec.id}>
+                                        {sec.name} ({sec.section_code})
+                                      </SelectItem>
+                                    ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="col-span-2 flex items-center gap-2 rounded-md border px-3 py-2 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={studentForm.generate_fees}
+                                onChange={(e) => setStudentForm({ ...studentForm, generate_fees: e.target.checked })}
+                              />
+                              <span>Automatically generate semester tuition invoices for selected semester</span>
                             </div>
                             <div className="space-y-2">
                               <Label>Guardian Name</Label>
@@ -1923,10 +2691,39 @@ const AdminPanel = () => {
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   if (val === '' || (parseFloat(val) >= 0 && parseFloat(val) <= 5)) {
-                                    setStudentForm({...studentForm, admission_gpa: val});
+                                    setStudentForm({
+                                      ...studentForm,
+                                      admission_gpa: val,
+                                      is_golden_a_plus: parseFloat(val) >= 5 ? studentForm.is_golden_a_plus : false,
+                                    });
                                   }
                                 }}
                               />
+                              <div className="flex items-center justify-between pt-1">
+                                <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    className="rounded border-input accent-primary"
+                                    checked={studentForm.is_golden_a_plus}
+                                    disabled={parseFloat(studentForm.admission_gpa || '0') < 5}
+                                    onChange={(e) => setStudentForm({ ...studentForm, is_golden_a_plus: e.target.checked })}
+                                  />
+                                  Golden A+ (100% Tuition Waiver)
+                                </label>
+                                {studentForm.admission_gpa && parseFloat(studentForm.admission_gpa) >= 3.5 && (
+                                  <span className="text-[11px] font-medium text-primary">
+                                    {studentForm.is_golden_a_plus && parseFloat(studentForm.admission_gpa) >= 5
+                                      ? '100% Waiver'
+                                      : parseFloat(studentForm.admission_gpa) >= 5
+                                      ? '50% Waiver'
+                                      : parseFloat(studentForm.admission_gpa) >= 4.5
+                                      ? '25% Waiver'
+                                      : parseFloat(studentForm.admission_gpa) >= 4
+                                      ? '20% Waiver'
+                                      : '15% Waiver'}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <div className="col-span-2 space-y-2">
                               <Label>Address</Label>
@@ -1968,7 +2765,7 @@ const AdminPanel = () => {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Name</TableHead>
-                          <TableHead>Role</TableHead>
+                          <TableHead>Roll</TableHead>
                           <TableHead>Registration</TableHead>
                           <TableHead>Technology</TableHead>
                           <TableHead>Semester</TableHead>
@@ -1996,18 +2793,20 @@ const AdminPanel = () => {
                             </TableCell>
                             <TableCell>{student.registration_number || 'N/A'}</TableCell>
                             <TableCell>{student.technology || 'N/A'}</TableCell>
-                            <TableCell>{student.semester}th Semester</TableCell>
+                            <TableCell>{formatSemesterLabel(student.semester)}</TableCell>
                             <TableCell>{student.batch || 'N/A'}</TableCell>
 <TableCell className="text-right space-x-1">
                               {student.profile?.email && !student.profile?.email.endsWith('@student.dpi') && (
                                 <Button 
                                   variant="ghost" 
                                   size="sm"
-                                  title="Send Password Reset Email"
-                                  onClick={() => handleSendPasswordReset(
-                                    student.profile?.email || '', 
-                                    student.profile?.full_name || 'Student'
-                                  )}
+                                  title="Credentials & Temporary Password"
+                                  onClick={() => setCredentialsTarget({
+                                    email: student.profile?.email || '',
+                                    fullName: student.profile?.full_name || 'Student',
+                                    roleLabel: 'Student',
+                                    employeeOrRoll: student.roll_number,
+                                  })}
                                 >
                                   <KeyRound className="w-4 h-4 text-warning" />
                                 </Button>
@@ -2115,10 +2914,11 @@ const AdminPanel = () => {
                           <BookOpen className="w-4 h-4" />
                         </Button>
                       </div>
-                      <Dialog open={isSubjectDialogOpen} onOpenChange={(open) => !open && closeSubjectDialog()}>
+                      <Dialog open={isSubjectDialogOpen} onOpenChange={(open) => open ? setIsSubjectDialogOpen(true) : closeSubjectDialog()}>
                         <DialogTrigger asChild>
                           <Button className="gradient-primary text-primary-foreground" onClick={() => {
                             setEditingSubjectId(null);
+                            setIsSubjectDialogOpen(true);
                           }}>
                             <Plus className="w-4 h-4 mr-2" />
                             Add Subject
@@ -2274,10 +3074,16 @@ const AdminPanel = () => {
                               {subject.credit_theory}-{subject.credit_practical}-{subject.credit_total}
                             </TableCell>
                             <TableCell>
-                              <Badge className={
-                                subject.subject_type === 'theory' ? 'bg-blue-500' :
-                                subject.subject_type === 'practical' ? 'bg-green-500' : 'bg-purple-500'
-                              }>
+                              <Badge
+                                variant="outline"
+                                className={
+                                  subject.subject_type === 'theory'
+                                    ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20'
+                                    : subject.subject_type === 'practical'
+                                    ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                                    : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20'
+                                }
+                              >
                                 {subject.subject_type === 'theory' ? 'Theory' :
                                  subject.subject_type === 'practical' ? 'Practical' : 'Both'}
                               </Badge>
@@ -2349,10 +3155,16 @@ const AdminPanel = () => {
                                       <div className="flex-1 min-w-0">
                                         <div className="flex items-center gap-2 mb-1">
                                           <Badge variant="outline" className="text-xs">{subject.code}</Badge>
-                                          <Badge className={`text-xs ${
-                                            subject.subject_type === 'theory' ? 'bg-blue-500' :
-                                            subject.subject_type === 'practical' ? 'bg-green-500' : 'bg-purple-500'
-                                          }`}>
+                                          <Badge
+                                            variant="outline"
+                                            className={`text-xs ${
+                                              subject.subject_type === 'theory'
+                                                ? 'bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20'
+                                                : subject.subject_type === 'practical'
+                                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                                                : 'bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/20'
+                                            }`}
+                                          >
                                             {subject.subject_type === 'theory' ? 'T' :
                                              subject.subject_type === 'practical' ? 'P' : 'T+P'}
                                           </Badge>
@@ -2559,6 +3371,26 @@ const AdminPanel = () => {
               </Card>
             </TabsContent>
 
+            {/* Departments, Sessions, Batches & Sections Tab */}
+            <TabsContent value="structure" className="mt-0">
+              <AcademicStructureManager />
+            </TabsContent>
+
+            {/* Unified Approval Workflows Tab */}
+            <TabsContent value="approvals" className="mt-0">
+              <AdminApprovalQueuePanel />
+            </TabsContent>
+
+            {/* Unresolved Legacy Academic Mapping Review Tab */}
+            <TabsContent value="legacy-mappings" className="mt-0">
+              <LegacyMappingReviewPanel />
+            </TabsContent>
+
+            {/* Institutional Settings & Policies Tab */}
+            <TabsContent value="settings" className="mt-0">
+              <InstitutionSettingsPanel />
+            </TabsContent>
+
             {/* Notifications Tab */}
             <TabsContent value="notifications">
               <SendNotificationForm />
@@ -2600,7 +3432,7 @@ const AdminPanel = () => {
                   <p className="text-slate-500 text-xs">{userToDelete?.email}</p>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  This will remove the user's profile, role, and associated teacher/student records. Auth account must be deleted separately from the Neon Auth dashboard.
+                  This will permanently remove the user&apos;s Neon Auth account, profile, role, and associated teacher/student records.
                 </p>
               </div>
               <DialogFooter>
@@ -2703,7 +3535,17 @@ const AdminPanel = () => {
 
                 {/* Assign New Subject */}
                 <div className="border-t border-slate-200 pt-3">
-                  <h4 className="text-sm font-semibold text-slate-800 mb-2">Assign New Subject</h4>
+                  <div className="flex items-center justify-between mb-2">
+                    <h4 className="text-sm font-semibold text-slate-800">Assign New Subject</h4>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs text-primary"
+                      onClick={() => navigate('/teacher-assignment')}
+                    >
+                      Full Allocation Console
+                    </Button>
+                  </div>
                   <div className="flex flex-wrap gap-2 items-end">
                     <div className="space-y-1">
                       <label className="text-xs text-muted-foreground font-medium">Technology</label>
@@ -2731,6 +3573,23 @@ const AdminPanel = () => {
                         </SelectContent>
                       </Select>
                     </div>
+                    <div className="space-y-1">
+                      <label className="text-xs text-muted-foreground font-medium">Batch</label>
+                      <Select
+                        value={assignBatchId}
+                        onValueChange={setAssignBatchId}
+                        disabled={assignBatchesForTech.length === 0}
+                      >
+                        <SelectTrigger className="w-28 h-8 text-xs">
+                          <SelectValue placeholder={assignBatchesForTech.length === 0 ? 'No batch' : 'Batch'} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {assignBatchesForTech.map((b) => (
+                            <SelectItem key={b.id} value={b.id}>Batch {b.batch_code}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
                     <div className="space-y-1 flex-1 min-w-[180px]">
                       <label className="text-xs text-muted-foreground font-medium">Subject</label>
                       <Select value={assignSubjectId} onValueChange={setAssignSubjectId}>
@@ -2739,7 +3598,12 @@ const AdminPanel = () => {
                         </SelectTrigger>
                         <SelectContent>
                           {subjects
-                            .filter(s => s.is_active)
+                            .filter(
+                              (s) =>
+                                s.is_active &&
+                                normalizeTechnologyCode(s.technology) === assignTech &&
+                                s.semester === assignSemester,
+                            )
                             .map(s => (
                               <SelectItem key={s.id} value={s.id}>{s.code} – {s.name}</SelectItem>
                             ))}
@@ -2749,7 +3613,7 @@ const AdminPanel = () => {
                     <Button
                       size="sm"
                       className="h-8 text-xs"
-                      disabled={!assignSubjectId || isSubmittingAssignment}
+                      disabled={!assignSubjectId || !assignBatchId || isSubmittingAssignment}
                       onClick={handleAssignSubjectToTeacher}
                     >
                       {isSubmittingAssignment ? <Loader2 className="w-3.5 h-3.5 mr-1 animate-spin" /> : <Plus className="w-3.5 h-3.5 mr-1" />}
@@ -2761,9 +3625,224 @@ const AdminPanel = () => {
             </DialogContent>
           </Dialog>
 
-        </main>
+          {/* ---- Assign System Role Dialog ---- */}
+          <Dialog open={isAssignDialogOpen} onOpenChange={setIsAssignDialogOpen}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle className="text-base font-semibold">Assign System Role</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 py-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Account</Label>
+                  <Select value={selectedUserId} onValueChange={setSelectedUserId}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue placeholder="Select user account" />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover max-h-60">
+                      {allProfiles.map(p => (
+                        <SelectItem key={p.user_id} value={p.user_id}>
+                          {p.full_name} ({p.email})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">System Role</Label>
+                  <Select value={selectedRole} onValueChange={(v) => setSelectedRole(v as AppRole)}>
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover">
+                      <SelectItem value="admin">Administrator</SelectItem>
+                      <SelectItem value="hod">Head of Department</SelectItem>
+                      <SelectItem value="teacher">Faculty</SelectItem>
+                      <SelectItem value="student">Student</SelectItem>
+                      <SelectItem value="accountant">Accountant</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Authorization Reason (Optional)</Label>
+                  <Input
+                    value={roleAssignReason}
+                    onChange={(e) => setRoleAssignReason(e.target.value)}
+                    placeholder="e.g. Verified appointment letter"
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" size="sm" onClick={() => setIsAssignDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={handleAssignRole} disabled={isSaving}>
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
+                  Save Assignment
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* ---- Suspend / Revoke / Reactivate Account Dialog ---- */}
+          <Dialog open={Boolean(statusModal)} onOpenChange={(o) => !o && setStatusModal(null)}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle className="text-base font-semibold">
+                  {statusModal?.targetStatus === 'suspended'
+                    ? 'Suspend User Account'
+                    : statusModal?.targetStatus === 'revoked'
+                      ? 'Revoke Portal Permissions'
+                      : 'Reactivate User Account'}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="space-y-3 py-2 text-xs">
+                <div className="rounded-md border bg-muted/30 p-3">
+                  <p className="font-medium text-foreground">{statusModal?.fullName}</p>
+                  <p className="font-mono text-muted-foreground">{statusModal?.email}</p>
+                </div>
+                <p className="text-muted-foreground">
+                  {statusModal?.targetStatus === 'suspended'
+                    ? 'Suspending immediately blocks all database queries, RPC calls, and UI portal access while preserving role records for future reactivation.'
+                    : statusModal?.targetStatus === 'revoked'
+                      ? 'Revoking deletes active role assignments and blocks all portal access until an Administrator explicitly assigns a new role.'
+                      : 'Reactivating restores active status on the profile.'}
+                </p>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Audit Reason</Label>
+                  <Textarea
+                    data-testid="account-status-reason-input"
+                    rows={2}
+                    value={statusReason}
+                    onChange={(e) => setStatusReason(e.target.value)}
+                    placeholder="Document reason for administrative audit log…"
+                    className="text-xs"
+                  />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" size="sm" onClick={() => setStatusModal(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  size="sm"
+                  variant={statusModal?.targetStatus === 'active' ? 'default' : 'destructive'}
+                  data-testid="confirm-account-status-btn"
+                  disabled={isSaving}
+                  onClick={handleAccountLifecycleSubmit}
+                >
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
+                  Confirm
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* ---- Add Admin / Accountant Staff Dialog ---- */}
+          <Dialog open={isStaffDialogOpen} onOpenChange={setIsStaffDialogOpen}>
+            <DialogContent className="max-w-md">
+              <DialogHeader>
+                <DialogTitle className="text-base font-semibold">Create Staff Account</DialogTitle>
+              </DialogHeader>
+              <div className="space-y-4 py-3">
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Full Name *</Label>
+                  <Input
+                    value={staffForm.full_name}
+                    onChange={(e) => setStaffForm({ ...staffForm, full_name: e.target.value })}
+                    placeholder="e.g. Accounts Officer"
+                    className="h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Email *</Label>
+                  <Input
+                    type="email"
+                    value={staffForm.email}
+                    onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })}
+                    placeholder="staff@daffodil.ac.bd"
+                    className="h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Phone</Label>
+                  <Input
+                    value={staffForm.phone}
+                    onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })}
+                    placeholder="01XXXXXXXXX"
+                    className="h-9 text-xs"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-medium">Portal Role</Label>
+                  <Select
+                    value={staffForm.role}
+                    onValueChange={(v) => setStaffForm({ ...staffForm, role: v as 'admin' | 'accountant' })}
+                  >
+                    <SelectTrigger className="h-9 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="bg-popover">
+                      <SelectItem value="accountant">Accountant</SelectItem>
+                      <SelectItem value="admin">Administrator</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" size="sm" onClick={() => setIsStaffDialogOpen(false)}>
+                  Cancel
+                </Button>
+                <Button size="sm" onClick={handleCreateStaff} disabled={isSaving}>
+                  {isSaving && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
+                  Create Account
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* ---- Unified Confirmation Dialog ---- */}
+          <Dialog open={!!pendingConfirm} onOpenChange={(open) => !open && setPendingConfirm(null)}>
+            <DialogContent className="max-w-sm">
+              <DialogHeader>
+                <DialogTitle className="text-destructive flex items-center gap-2 text-base">
+                  <AlertTriangle className="w-4 h-4" />
+                  {pendingConfirm?.title}
+                </DialogTitle>
+              </DialogHeader>
+              <p className="text-sm text-muted-foreground py-2">
+                {pendingConfirm?.description}
+              </p>
+              <DialogFooter>
+                <Button variant="outline" size="sm" onClick={() => setPendingConfirm(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={isConfirmingAction}
+                  onClick={async () => {
+                    if (!pendingConfirm) return;
+                    setIsConfirmingAction(true);
+                    try {
+                      await pendingConfirm.onConfirm();
+                      setPendingConfirm(null);
+                    } finally {
+                      setIsConfirmingAction(false);
+                    }
+                  }}
+                >
+                  {isConfirmingAction && <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />}
+                  {pendingConfirm?.confirmLabel || 'Confirm'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          <CredentialsDialog target={credentialsTarget} onClose={() => setCredentialsTarget(null)} />
+
       </div>
-    </div>
+    </DashboardLayout>
   );
 };
 

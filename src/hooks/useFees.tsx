@@ -1,5 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { computeFeeOutstanding } from '@/lib/finance-utils';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
+
+type RpcCaller = (
+  fn: string,
+  args: Record<string, unknown>,
+) => Promise<{ data: unknown; error: { message?: string } | null }>;
 
 export interface Fee {
   id: string;
@@ -21,10 +28,15 @@ export interface StudentFee {
   student_id: string;
   fee_id: string;
   amount_due: number;
+  original_amount?: number | null;
+  waiver_percentage?: number | null;
   amount_paid: number;
+  late_fine_amount?: number | null;
   due_date: string | null;
   paid_date: string | null;
   status: string;
+  is_restricted?: boolean | null;
+  fee_category?: string | null;
   payment_method: string | null;
   transaction_id: string | null;
   notes: string | null;
@@ -102,9 +114,10 @@ export const useFees = (technologyCode?: string, semester?: number) => {
       
       if (error) throw error;
       await fetchFees();
+      emitSync('fees');
       return { data, error: null };
-    } catch (err: any) {
-      return { data: null, error: err };
+    } catch (err: unknown) {
+      return { data: null, error: err instanceof Error ? err : new Error('Failed to create fee') };
     }
   };
 
@@ -119,9 +132,10 @@ export const useFees = (technologyCode?: string, semester?: number) => {
       
       if (error) throw error;
       await fetchFees();
+      emitSync('fees');
       return { data, error: null };
-    } catch (err: any) {
-      return { data: null, error: err };
+    } catch (err: unknown) {
+      return { data: null, error: err instanceof Error ? err : new Error('Failed to update fee') };
     }
   };
 
@@ -139,16 +153,20 @@ export const useStudentFees = (studentId?: string) => {
   const [studentFees, setStudentFees] = useState<StudentFee[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const loadedForRef = useRef<string | null>(null);
 
-  const fetchStudentFees = async () => {
+  const fetchStudentFees = useCallback(async (background = false) => {
     if (!studentId) {
+      loadedForRef.current = null;
       setStudentFees([]);
       setLoading(false);
       return;
     }
 
     try {
-      setLoading(true);
+      if (!background && loadedForRef.current !== studentId) {
+        setLoading(true);
+      }
       const { data, error: fetchError } = await supabase
         .from('student_fees')
         .select(`
@@ -165,20 +183,37 @@ export const useStudentFees = (studentId?: string) => {
         .order('created_at', { ascending: false });
 
       if (fetchError) throw fetchError;
-      setStudentFees(data as StudentFee[]);
-    } catch (err: any) {
-      setError(err.message);
+      setStudentFees((data || []) as StudentFee[]);
+      loadedForRef.current = studentId;
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load fees');
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchStudentFees();
   }, [studentId]);
 
+  useEffect(() => {
+    void fetchStudentFees(false);
+  }, [fetchStudentFees]);
+
+  useLiveSync(['fees', 'students'], () => fetchStudentFees(true), {
+    enabled: Boolean(studentId),
+    intervalMs: 12000,
+  });
+
   const getTotalDue = () => {
-    return studentFees.reduce((sum, sf) => sum + (sf.amount_due - sf.amount_paid), 0);
+    return studentFees.reduce(
+      (sum, sf) =>
+        sum +
+        computeFeeOutstanding({
+          amount_due: sf.amount_due,
+          amount_paid: sf.amount_paid,
+          late_fine_amount: sf.late_fine_amount ?? 0,
+          status: sf.status,
+        }),
+      0,
+    );
   };
 
   const getTotalPaid = () => {
@@ -191,7 +226,7 @@ export const useStudentFees = (studentId?: string) => {
     error,
     getTotalDue,
     getTotalPaid,
-    refetch: fetchStudentFees
+    refetch: () => fetchStudentFees(false),
   };
 };
 
@@ -199,16 +234,20 @@ export const usePayments = (studentId?: string) => {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const loadedForRef = useRef<string | null>(null);
 
-  const fetchPayments = async () => {
+  const fetchPayments = useCallback(async (background = false) => {
     if (!studentId) {
+      loadedForRef.current = null;
       setPayments([]);
       setLoading(false);
       return;
     }
 
     try {
-      setLoading(true);
+      if (!background && loadedForRef.current !== studentId) {
+        setLoading(true);
+      }
       const { data, error: fetchError } = await supabase
         .from('payments')
         .select('*')
@@ -216,57 +255,46 @@ export const usePayments = (studentId?: string) => {
         .order('payment_date', { ascending: false });
 
       if (fetchError) throw fetchError;
-      setPayments(data as Payment[]);
-    } catch (err: any) {
-      setError(err.message);
+      setPayments((data || []) as Payment[]);
+      loadedForRef.current = studentId;
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to load payments');
     } finally {
       setLoading(false);
     }
-  };
+  }, [studentId]);
 
   useEffect(() => {
-    fetchPayments();
-  }, [studentId]);
+    void fetchPayments(false);
+  }, [fetchPayments]);
+
+  useLiveSync(['fees', 'students'], () => fetchPayments(true), {
+    enabled: Boolean(studentId),
+    intervalMs: 12000,
+  });
 
   const recordPayment = async (paymentData: Omit<Payment, 'id' | 'created_at'>) => {
     try {
-      // Insert payment record
-      const { data: payment, error: paymentError } = await supabase
-        .from('payments')
-        .insert([paymentData])
-        .select()
-        .single();
-      
-      if (paymentError) throw paymentError;
+      const caller = supabase.rpc.bind(supabase) as unknown as RpcCaller;
+      const { data: payment, error: paymentError } = await caller('receive_student_payment', {
+        _student_fee_id: paymentData.student_fee_id,
+        _amount: paymentData.amount,
+        _payment_method: paymentData.payment_method,
+        _payment_date: paymentData.payment_date || new Date().toISOString().split('T')[0],
+        _transaction_id: paymentData.transaction_id || null,
+        _bank_name: null,
+        _notes: paymentData.notes || null,
+        _idempotency_key: crypto.randomUUID(),
+      });
 
-      // Update student_fee record
-      const { data: studentFee, error: getFeeError } = await supabase
-        .from('student_fees')
-        .select('amount_paid, amount_due')
-        .eq('id', paymentData.student_fee_id)
-        .single();
+      if (paymentError) throw new Error(paymentError.message || 'Failed to record payment');
 
-      if (getFeeError) throw getFeeError;
-
-      const newAmountPaid = (studentFee.amount_paid || 0) + paymentData.amount;
-      const newStatus = newAmountPaid >= studentFee.amount_due ? 'paid' : 'partial';
-
-      const { error: updateError } = await supabase
-        .from('student_fees')
-        .update({
-          amount_paid: newAmountPaid,
-          status: newStatus,
-          paid_date: newStatus === 'paid' ? new Date().toISOString().split('T')[0] : null,
-          payment_method: paymentData.payment_method
-        })
-        .eq('id', paymentData.student_fee_id);
-
-      if (updateError) throw updateError;
-
-      await fetchPayments();
+      await fetchPayments(false);
+      emitSync(['fees', 'exams', 'notifications']);
       return { data: payment, error: null };
-    } catch (err: any) {
-      return { data: null, error: err };
+    } catch (err: unknown) {
+      return { data: null, error: err instanceof Error ? err : new Error('Failed to record payment') };
     }
   };
 
@@ -275,6 +303,6 @@ export const usePayments = (studentId?: string) => {
     loading,
     error,
     recordPayment,
-    refetch: fetchPayments
+    refetch: () => fetchPayments(false),
   };
 };

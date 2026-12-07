@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Bell, Check, CheckCheck, ArrowLeft, Clock, CreditCard, BookOpen, AlertTriangle, Settings, Search, Filter, X, Trash2, ChevronLeft, ChevronRight } from "lucide-react";
-import Header from "@/components/Header";
+import DashboardLayout from "@/components/DashboardLayout";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +14,7 @@ import { useNotifications } from "@/hooks/useNotifications";
 import { useToast } from "@/hooks/use-toast";
 import { formatDistanceToNow } from "date-fns";
 
-type NotificationType = 'all' | 'class_reminder' | 'fee_reminder' | 'result_published' | 'attendance_alert' | 'general';
+type NotificationType = 'all' | 'class_reminder' | 'fee_reminder' | 'result_published' | 'attendance_alert' | 'assignment_alert' | 'material_published' | 'general';
 type ReadFilter = 'all' | 'read' | 'unread';
 
 const ITEMS_PER_PAGE = 10;
@@ -115,6 +115,8 @@ const Notifications = () => {
       case 'fee_reminder': return <CreditCard className="w-5 h-5 text-amber-500" />;
       case 'result_published': return <BookOpen className="w-5 h-5 text-emerald-600" />;
       case 'attendance_alert': return <AlertTriangle className="w-5 h-5 text-destructive" />;
+      case 'assignment_alert': return <BookOpen className="w-5 h-5 text-sky-600" />;
+      case 'material_published': return <BookOpen className="w-5 h-5 text-indigo-600" />;
       default: return <Bell className="w-5 h-5 text-muted-foreground" />;
     }
   };
@@ -125,23 +127,32 @@ const Notifications = () => {
       case 'fee_reminder': return <Badge variant="secondary" className="bg-amber-500/10 text-amber-600">Fee</Badge>;
       case 'result_published': return <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-600">Result</Badge>;
       case 'attendance_alert': return <Badge variant="destructive">Attendance</Badge>;
+      case 'assignment_alert': return <Badge variant="secondary" className="bg-sky-500/10 text-sky-600">Assignment</Badge>;
+      case 'material_published': return <Badge variant="secondary" className="bg-indigo-500/10 text-indigo-600">Material</Badge>;
       default: return <Badge variant="outline">General</Badge>;
     }
   };
 
-  return (
-    <div className="min-h-screen bg-background">
-      <Header userName={userName} onLogout={handleLogout} />
+  const portalHome =
+    profile?.role === 'student'
+      ? '/student'
+      : profile?.role === 'admin'
+      ? '/admin'
+      : profile?.role === 'accountant'
+      ? '/accounts'
+      : '/teacher';
 
-      <main className="container mx-auto px-4 py-8 max-w-3xl">
+  return (
+    <DashboardLayout>
+      <div className="max-w-3xl mx-auto">
         {/* Back Button */}
         <Button 
           variant="ghost" 
           className="mb-4" 
-          onClick={() => navigate(-1)}
+          onClick={() => navigate(portalHome)}
         >
           <ArrowLeft className="w-4 h-4 mr-2" />
-          Back
+          Back to Dashboard
         </Button>
 
         {/* Page Header */}
@@ -253,6 +264,8 @@ const Notifications = () => {
                   <SelectItem value="fee_reminder">Fee & Billing</SelectItem>
                   <SelectItem value="result_published">Results Published</SelectItem>
                   <SelectItem value="attendance_alert">Attendance Warnings</SelectItem>
+                  <SelectItem value="assignment_alert">Assignments & Submissions</SelectItem>
+                  <SelectItem value="material_published">Course Materials</SelectItem>
                   <SelectItem value="general">General Notices</SelectItem>
                 </SelectContent>
               </Select>
@@ -448,8 +461,8 @@ const Notifications = () => {
             )}
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+    </DashboardLayout>
   );
 };
 

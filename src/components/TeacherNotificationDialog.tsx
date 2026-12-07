@@ -1,27 +1,47 @@
 import { useState } from 'react';
 import { Bell, Loader2, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { supabase } from '@/integrations/supabase/client';
+import { sendNeonNotification } from '@/lib/neon-admin';
 import { toast } from 'sonner';
 
 const notificationTypes = [
   { value: 'class_reminder', label: 'Class Reminder', icon: '📚' },
   { value: 'attendance_alert', label: 'Attendance Warning', icon: '⚠️' },
   { value: 'result_published', label: 'Result Published', icon: '📊' },
-  { value: 'announcement', label: 'Class Announcement', icon: '📣' },
+  { value: 'announcement', label: 'Department / Class Announcement', icon: '📣' },
   { value: 'general', label: 'General Notice', icon: '📢' },
 ];
 
-const TeacherNotificationDialog = () => {
+interface TeacherNotificationDialogProps {
+  mode?: 'teacher' | 'hod';
+  departmentCode?: string;
+  departmentName?: string;
+  compactTrigger?: boolean;
+}
+
+const TeacherNotificationDialog = ({
+  mode = 'teacher',
+  departmentCode,
+  departmentName,
+  compactTrigger = false,
+}: TeacherNotificationDialogProps) => {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
-  const [type, setType] = useState('class_reminder');
+  const [type, setType] = useState(mode === 'hod' ? 'announcement' : 'class_reminder');
+  const [audience, setAudience] = useState<'student' | 'teacher' | 'all'>('student');
   const [isSending, setIsSending] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -40,19 +60,20 @@ const TeacherNotificationDialog = () => {
     setIsSending(true);
 
     try {
-      const { data, error } = await supabase.functions.invoke('system-notification', {
-        body: {
-          role: 'student',
-          title: title.trim(),
-          message: message.trim(),
-          type,
-        },
+      const count = await sendNeonNotification({
+        targetType: 'role',
+        role: mode === 'hod' ? audience : 'student',
+        technologyCode: mode === 'hod' ? departmentCode || null : null,
+        title: title.trim(),
+        message: message.trim(),
+        type,
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
-
-      toast.success(data?.message || 'Notification dispatched to students');
+      toast.success(
+        count > 0
+          ? `Notice dispatched to ${count} recipient${count === 1 ? '' : 's'}`
+          : 'No matching recipients found in this scope',
+      );
       resetForm();
       setOpen(false);
     } catch (err: unknown) {
@@ -67,32 +88,61 @@ const TeacherNotificationDialog = () => {
   const resetForm = () => {
     setTitle('');
     setMessage('');
-    setType('class_reminder');
+    setType(mode === 'hod' ? 'announcement' : 'class_reminder');
+    setAudience('student');
   };
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
-        <Button 
-          variant="outline" 
-          className="h-auto py-4 flex flex-col items-center gap-2 border-primary/50 text-primary hover:bg-primary/10"
-        >
-          <Bell className="w-6 h-6" />
-          <span>Notify Students</span>
-        </Button>
+        {compactTrigger ? (
+          <Button variant="outline" size="sm">
+            <Bell className="w-4 h-4 mr-1.5" />
+            {mode === 'hod' ? 'Department Notice' : 'Notify Students'}
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            className="h-auto py-4 flex flex-col items-center gap-2 border-primary/50 text-primary hover:bg-primary/10"
+          >
+            <Bell className="w-6 h-6" />
+            <span>{mode === 'hod' ? 'Department Notice' : 'Notify Students'}</span>
+          </Button>
+        )}
       </DialogTrigger>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Bell className="w-5 h-5 text-primary" />
-            Send Notice to Students
+            {mode === 'hod' ? 'Send Department Notice' : 'Send Notice to Allocated Students'}
           </DialogTitle>
           <DialogDescription>
-            Broadcast an instant push notice to all enrolled students
+            {mode === 'hod'
+              ? `Broadcast a scoped notice inside ${departmentName || 'your assigned department'}${departmentCode ? ` (${departmentCode})` : ''}.`
+              : 'Notify students actively enrolled in your assigned courses and batches.'}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {mode === 'hod' && (
+            <div className="space-y-2">
+              <Label>Target Audience</Label>
+              <Select
+                value={audience}
+                onValueChange={(v) => setAudience(v as 'student' | 'teacher' | 'all')}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent className="bg-popover">
+                  <SelectItem value="student">Department Students</SelectItem>
+                  <SelectItem value="teacher">Department Faculty</SelectItem>
+                  <SelectItem value="all">All Department Members (Students &amp; Faculty)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
           {/* Notification Type */}
           <div className="space-y-2">
             <Label>Notification Category</Label>
@@ -130,13 +180,11 @@ const TeacherNotificationDialog = () => {
             <Textarea
               value={message}
               onChange={(e) => setMessage(e.target.value)}
-              placeholder="Enter message details for students..."
+              placeholder="Enter notice details..."
               rows={3}
               maxLength={500}
             />
-            <p className="text-xs text-muted-foreground text-right">
-              {message.length}/500
-            </p>
+            <p className="text-xs text-muted-foreground text-right">{message.length}/500</p>
           </div>
 
           <div className="flex justify-end gap-2">
@@ -144,11 +192,7 @@ const TeacherNotificationDialog = () => {
               Cancel
             </Button>
             <Button type="submit" disabled={isSending} className="gap-2">
-              {isSending ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Send className="w-4 h-4" />
-              )}
+              {isSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
               Send Notice
             </Button>
           </div>

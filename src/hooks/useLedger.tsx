@@ -1,5 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
+
+type RpcCaller = (
+  fn: string,
+  args: Record<string, unknown>,
+) => Promise<{ data: unknown; error: { message?: string } | null }>;
 
 export interface LedgerEntry {
   id: string;
@@ -11,6 +17,12 @@ export interface LedgerEntry {
   reference_id: string | null;
   reference_type: string | null;
   recorded_by: string | null;
+  voucher_number: string | null;
+  vendor_or_payee: string | null;
+  payment_method: string | null;
+  status: 'posted' | 'voided';
+  void_reason: string | null;
+  voided_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -38,59 +50,127 @@ export const useLedger = (startDate?: string, endDate?: string) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchEntries = async () => {
+  const callRpc = useCallback(async (fn: string, args: Record<string, unknown>) => {
+    const caller = supabase.rpc.bind(supabase) as unknown as RpcCaller;
+    return caller(fn, args);
+  }, []);
+
+  const fetchEntries = useCallback(async () => {
     try {
       setLoading(true);
       let query = supabase
         .from('ledger_entries')
         .select('*')
-        .order('entry_date', { ascending: false });
+        .order('entry_date', { ascending: false })
+        .order('created_at', { ascending: false });
 
       if (startDate) query = query.gte('entry_date', startDate);
       if (endDate) query = query.lte('entry_date', endDate);
 
       const { data, error: fetchError } = await query;
       if (fetchError) throw fetchError;
-      setEntries((data || []) as LedgerEntry[]);
-    } catch (err: any) {
-      setError(err.message);
+      setEntries(
+        (data || []).map((row) => ({
+          ...row,
+          amount: Number(row.amount),
+          entry_type: row.entry_type as 'revenue' | 'expense',
+          status: (row.status as 'posted' | 'voided') || 'posted',
+        })),
+      );
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load ledger entries');
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchEntries();
   }, [startDate, endDate]);
 
-  const createEntry = async (entry: Omit<LedgerEntry, 'id' | 'created_at' | 'updated_at'>) => {
+  useEffect(() => {
+    void fetchEntries();
+  }, [fetchEntries]);
+
+  useLiveSync(['fees'], fetchEntries);
+
+  const createEntry = async (
+    entry: Omit<
+      LedgerEntry,
+      'id' | 'created_at' | 'updated_at' | 'status' | 'void_reason' | 'voided_at'
+    > & { status?: 'posted' | 'voided' },
+  ) => {
     try {
-      const { data, error } = await supabase
+      if (entry.entry_type === 'expense') {
+        const { data, error: expErr } = await callRpc('record_institutional_expense', {
+          _category: entry.category,
+          _amount: entry.amount,
+          _entry_date: entry.entry_date,
+          _vendor_or_payee: entry.vendor_or_payee || null,
+          _payment_method: entry.payment_method || 'cash',
+          _voucher_number: entry.voucher_number || null,
+          _description: entry.description || null,
+        });
+        if (expErr) throw new Error(expErr.message);
+        emitSync('fees');
+        await fetchEntries();
+        return { data, error: null };
+      }
+
+      const { data, error: insErr } = await supabase
         .from('ledger_entries')
-        .insert([entry])
+        .insert([
+          {
+            entry_date: entry.entry_date,
+            entry_type: entry.entry_type,
+            category: entry.category,
+            description: entry.description,
+            amount: entry.amount,
+            reference_id: entry.reference_id,
+            reference_type: entry.reference_type,
+            recorded_by: entry.recorded_by,
+            voucher_number: entry.voucher_number || null,
+            vendor_or_payee: entry.vendor_or_payee || null,
+            payment_method: entry.payment_method || null,
+            status: 'posted',
+          },
+        ])
         .select()
         .single();
-      if (error) throw error;
+      if (insErr) throw insErr;
+      emitSync('fees');
       await fetchEntries();
       return { data, error: null };
-    } catch (err: any) {
-      return { data: null, error: err };
+    } catch (err) {
+      return {
+        data: null,
+        error: err instanceof Error ? err : new Error('Failed to create ledger entry'),
+      };
     }
   };
 
-  const deleteEntry = async (id: string) => {
+  const voidEntry = async (id: string, reason: string) => {
     try {
-      const { error } = await supabase.from('ledger_entries').delete().eq('id', id);
-      if (error) throw error;
+      const { error: voidErr } = await callRpc('void_ledger_entry', {
+        _entry_id: id,
+        _reason: reason,
+      });
+      if (voidErr) throw new Error(voidErr.message || 'Failed to void entry');
+      emitSync('fees');
       await fetchEntries();
       return { error: null };
-    } catch (err: any) {
-      return { error: err };
+    } catch (err) {
+      return { error: err instanceof Error ? err : new Error('Failed to void entry') };
     }
   };
 
-  const getTotalRevenue = () => entries.filter(e => e.entry_type === 'revenue').reduce((s, e) => s + e.amount, 0);
-  const getTotalExpense = () => entries.filter(e => e.entry_type === 'expense').reduce((s, e) => s + e.amount, 0);
+  const getTotalRevenue = () =>
+    entries
+      .filter((e) => e.entry_type === 'revenue' && e.status !== 'voided')
+      .reduce((s, e) => s + e.amount, 0);
+
+  const getTotalExpense = () =>
+    entries
+      .filter((e) => e.entry_type === 'expense' && e.status !== 'voided')
+      .reduce((s, e) => s + e.amount, 0);
+
   const getNetProfit = () => getTotalRevenue() - getTotalExpense();
 
   return {
@@ -98,7 +178,7 @@ export const useLedger = (startDate?: string, endDate?: string) => {
     loading,
     error,
     createEntry,
-    deleteEntry,
+    voidEntry,
     getTotalRevenue,
     getTotalExpense,
     getNetProfit,

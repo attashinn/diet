@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { emitSync, useLiveSync } from '@/lib/realtime-sync';
+
+type RpcCaller = (
+  fn: string,
+  args: Record<string, unknown>,
+) => Promise<{ data: unknown; error: { message?: string } | null }>;
 
 export interface CustomInvoice {
   id: string;
@@ -28,90 +34,45 @@ export function useCustomInvoices() {
     setLoading(false);
   }, []);
 
-  useEffect(() => { refresh(); }, [refresh]);
-
-  /**
-   * Create an invoice and fan it out into student_fees rows for the selected students.
-   * Creates a parent `fees` row per (technology) so existing student_fees FK is satisfied.
-   */
-  const createAndAssign = useCallback(async (
-    invoice: Omit<CustomInvoice, 'id' | 'created_at'>,
-    studentIds: string[],
-  ): Promise<{ ok: boolean; error?: string; assigned: number }> => {
-    if (studentIds.length === 0) return { ok: false, error: 'No students selected', assigned: 0 };
-
-    const { data: inv, error: invErr } = await supabase
-      .from('custom_invoices')
-      .insert({
-        title: invoice.title,
-        description: invoice.description,
-        category: invoice.category,
-        amount: invoice.amount,
-        due_date: invoice.due_date,
-        technology_code: invoice.technology_code,
-        semester: invoice.semester,
-        batch: invoice.batch,
-      })
-      .select('id')
-      .single();
-    if (invErr || !inv) return { ok: false, error: invErr?.message, assigned: 0 };
-
-    // Look up tech codes for involved students
-    const { data: studs } = await supabase
-      .from('students')
-      .select('id, technology, semester')
-      .in('id', studentIds);
-
-    const { data: techMap } = await supabase
-      .from('technologies')
-      .select('code, name_bn');
-    const nameToCode = new Map<string, string>();
-    (techMap ?? []).forEach((t: { code: string; name_bn: string }) => nameToCode.set(t.name_bn, t.code));
-
-    let assigned = 0;
-    for (const s of studs ?? []) {
-      const code = /^\d+$/.test(s.technology || '') ? s.technology : (nameToCode.get(s.technology) ?? '00');
-      const { data: feeRow, error: feeErr } = await supabase
-        .from('fees')
-        .insert({
-          technology_code: code,
-          semester: s.semester ?? 0,
-          fee_type: 'custom',
-          amount: invoice.amount,
-          description: invoice.title,
-          deadline: invoice.due_date,
-        })
-        .select('id')
-        .single();
-      if (feeErr || !feeRow) continue;
-
-      const { data: sfRow, error: sfErr } = await supabase
-        .from('student_fees')
-        .insert({
-          student_id: s.id,
-          fee_id: feeRow.id,
-          amount_due: invoice.amount,
-          original_amount: invoice.amount,
-          due_date: invoice.due_date,
-          status: 'pending',
-          fee_category: 'custom',
-          semester_number: s.semester ?? null,
-        })
-        .select('id')
-        .single();
-      if (sfErr || !sfRow) continue;
-
-      await supabase.from('custom_invoice_assignments').insert({
-        invoice_id: inv.id,
-        student_id: s.id,
-        student_fee_id: sfRow.id,
-      });
-      assigned++;
-    }
-
-    refresh();
-    return { ok: true, assigned };
+  useEffect(() => {
+    void refresh();
   }, [refresh]);
+
+  useLiveSync(['fees'], refresh);
+
+  const createAndAssign = useCallback(
+    async (
+      invoice: Omit<CustomInvoice, 'id' | 'created_at'>,
+      studentIds: string[],
+    ): Promise<{ ok: boolean; error?: string; assigned: number }> => {
+      if (studentIds.length === 0) {
+        return { ok: false, error: 'No students selected', assigned: 0 };
+      }
+
+      const caller = supabase.rpc.bind(supabase) as unknown as RpcCaller;
+      const { data, error } = await caller('create_and_assign_custom_invoice', {
+        _title: invoice.title,
+        _description: invoice.description || null,
+        _category: invoice.category,
+        _amount: invoice.amount,
+        _due_date: invoice.due_date || null,
+        _technology_code: invoice.technology_code || null,
+        _semester: invoice.semester ?? null,
+        _batch: invoice.batch || null,
+        _student_ids: studentIds,
+      });
+
+      if (error) {
+        return { ok: false, error: error.message || 'Failed to create custom invoice', assigned: 0 };
+      }
+
+      emitSync(['fees', 'notifications']);
+      await refresh();
+      const result = data as { assigned?: number } | null;
+      return { ok: true, assigned: Number(result?.assigned ?? 0) };
+    },
+    [refresh],
+  );
 
   return { invoices, loading, refresh, createAndAssign };
 }

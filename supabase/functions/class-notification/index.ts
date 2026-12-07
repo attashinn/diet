@@ -49,6 +49,7 @@ Deno.serve(async (req) => {
       `)
       .eq('day_of_week', currentDay)
       .eq('is_active', true)
+      .eq('status', 'published')
       .gte('start_time', notifyTimeStr + ':00')
       .lt('start_time', notifyTimeStr + ':59');
 

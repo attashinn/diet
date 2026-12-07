@@ -1,8 +1,33 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/integrations/supabase/client';
-import { useToast } from '@/hooks/use-toast';
+import { useLiveSync } from '@/lib/realtime-sync';
+import {
+  computeAssessmentTotals,
+  parseExtraComponentMarks,
+  resolveApplicableBlueprint,
+  type AssessmentBlueprint,
+  type AssessmentBlueprintComponent,
+  type AssessmentCategory,
+  type AssessmentSourceType,
+} from '@/lib/assessment-utils';
+import {
+  computeAttendanceMetrics,
+  normalizeAttendanceStatus,
+  resolveAttendancePolicy,
+  type AttendancePolicyConfig,
+} from '@/lib/attendance-utils';
+import {
+  buildTeachingWorkloadAndCompletionReport,
+  formatUtcIsoDate,
+  round1,
+  type HolidayRule,
+  type ReportAllocationInput,
+  type ReportRoutineInput,
+  type ReportTeacherAttendanceInput,
+  type WorkingDayRule,
+} from '@/lib/reports-analytics-utils';
 
-interface PerformanceMetrics {
+export interface PerformanceMetrics {
   studentPerformanceScore: number;
   studentAttendanceScore: number;
   punctualityScore: number;
@@ -16,7 +41,7 @@ interface PerformanceMetrics {
 
 type PeriodType = 'daily' | 'weekly' | 'monthly';
 
-interface PerformanceRecord {
+export interface PerformanceRecord {
   id: string;
   teacher_id: string;
   period_type: PeriodType;
@@ -34,10 +59,11 @@ export const useTeacherPerformance = (teacherId?: string) => {
   const [performance, setPerformance] = useState<PerformanceMetrics | null>(null);
   const [history, setHistory] = useState<PerformanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
-  const { toast } = useToast();
 
-  const calculatePerformance = async () => {
+  const calculatePerformance = useCallback(async () => {
     if (!teacherId) {
+      setPerformance(null);
+      setHistory([]);
       setLoading(false);
       return;
     }
@@ -45,133 +71,188 @@ export const useTeacherPerformance = (teacherId?: string) => {
     try {
       setLoading(true);
 
-      // Get teacher's subject assignments
-      const { data: assignments } = await supabase
-        .from('teacher_subject_assignments')
-        .select('subject_id, technology_code, semester')
-        .eq('teacher_id', teacherId)
-        .eq('is_active', true);
+      const now = new Date();
+      const monthStart = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01`;
+      const todayIso = formatUtcIsoDate(now);
 
-      if (!assignments || assignments.length === 0) {
-        setPerformance({
-          studentPerformanceScore: 0,
-          studentAttendanceScore: 0,
-          punctualityScore: 0,
-          overallScore: 0,
-          totalClasses: 0,
-          classesTaken: 0,
-          avgStudentMarks: 0,
-          avgStudentAttendance: 0,
-          avgPunctuality: 0
+      const [allocRes, marksRes, bpRes, compRes, sheetsRes, attRes] = await Promise.all([
+        supabase
+          .from('teacher_subject_assignments')
+          .select('id, teacher_id, subject_id, technology_code, semester, is_active')
+          .eq('teacher_id', teacherId)
+          .eq('is_active', true),
+        supabase
+          .from('assessment_marks')
+          .select('*, subject:subjects(id, technology)')
+          .eq('teacher_id', teacherId),
+        supabase.from('assessment_blueprints').select('*').eq('is_active', true),
+        supabase.from('assessment_blueprint_components').select('*').order('sort_order'),
+        supabase.from('assessment_sheets').select('id, blueprint_id').eq('teacher_id', teacherId),
+        supabase
+          .from('attendance')
+          .select('id, student_id, subject_id, routine_id, technology_code, semester, date, status')
+          .eq('recorded_by', teacherId),
+      ]);
+
+      const [polRes, taRes, routinesRes, wdRes, holRes, historyRes] = await Promise.all([
+        supabase.from('attendance_policies').select('*').eq('is_active', true),
+        supabase
+          .from('teacher_attendance')
+          .select('id, teacher_id, routine_id, date, punctuality_score, status')
+          .eq('teacher_id', teacherId),
+        supabase
+          .from('routines')
+          .select('id, teacher_id, subject_id, technology_code, semester, day_of_week, start_time, end_time, status, is_active')
+          .eq('teacher_id', teacherId)
+          .eq('is_active', true),
+        supabase.from('academic_working_days').select('day_of_week, is_working_day'),
+        supabase.from('academic_holidays').select('holiday_date, is_active').eq('is_active', true),
+        supabase
+          .from('teacher_performance')
+          .select('*')
+          .eq('teacher_id', teacherId)
+          .order('period_start', { ascending: false })
+          .limit(30),
+      ]);
+
+      const compMap = new Map<string, AssessmentBlueprintComponent[]>();
+      for (const c of compRes.data || []) {
+        const list = compMap.get(c.blueprint_id) || [];
+        list.push({
+          id: c.id,
+          blueprint_id: c.blueprint_id,
+          component_key: c.component_key,
+          label: c.label,
+          category: c.category as AssessmentCategory,
+          max_marks: Number(c.max_marks),
+          weight_percentage: Number(c.weight_percentage),
+          source_type: c.source_type as AssessmentSourceType,
+          sort_order: Number(c.sort_order),
+          is_active: Boolean(c.is_active),
         });
-        setLoading(false);
-        return;
+        compMap.set(c.blueprint_id, list);
       }
 
-      const subjectIds = assignments.map(a => a.subject_id);
+      const blueprints: AssessmentBlueprint[] = (bpRes.data || []).map((b) => ({
+        id: b.id,
+        subject_id: b.subject_id,
+        technology_code: b.technology_code,
+        semester: b.semester,
+        regulation_name: b.regulation_name,
+        is_curriculum_verified: b.is_curriculum_verified,
+        notes: b.notes,
+        is_active: b.is_active,
+        components: compMap.get(b.id) || [],
+      }));
 
-      // 1. Calculate Student Performance Score (based on avg marks)
-      const { data: marks } = await supabase
-        .from('assessment_marks')
-        .select('grand_total')
-        .in('subject_id', subjectIds)
-        .eq('teacher_id', teacherId)
-        .not('grand_total', 'is', null);
-
-      const avgMarks = marks && marks.length > 0
-        ? marks.reduce((sum, m) => sum + (m.grand_total || 0), 0) / marks.length
-        : 0;
-      
-      // Convert to 0-100 scale (assuming max marks is 100)
-      const studentPerformanceScore = Math.min(avgMarks, 100);
-
-      // 2. Calculate Student Attendance Score
-      const { data: attendanceData } = await supabase
-        .from('attendance')
-        .select('status')
-        .in('subject_id', subjectIds)
-        .eq('recorded_by', teacherId);
-
-      let studentAttendanceScore = 0;
-      if (attendanceData && attendanceData.length > 0) {
-        const presentCount = attendanceData.filter(a => a.status === 'present').length;
-        studentAttendanceScore = (presentCount / attendanceData.length) * 100;
+      const sheetBpMap = new Map<string, string | null>();
+      for (const s of sheetsRes.data || []) {
+        sheetBpMap.set(s.id, s.blueprint_id);
       }
 
-      // 3. Calculate Punctuality Score
-      const { data: teacherAttendance } = await supabase
-        .from('teacher_attendance')
-        .select('punctuality_score, status')
-        .eq('teacher_id', teacherId)
-        .in('status', ['checked_in', 'checked_out']);
+      const marks = marksRes.data || [];
+      let totalWeighted = 0;
+      let totalWeightedMax = 0;
+      for (const m of marks) {
+        const bpId = m.sheet_id ? sheetBpMap.get(m.sheet_id) : null;
+        const tech = (m.subject as { technology?: string | null } | null)?.technology || null;
+        const bp =
+          (bpId ? blueprints.find((b) => b.id === bpId) || null : null) ||
+          resolveApplicableBlueprint(blueprints, m.subject_id, tech, m.semester);
+        const totals = computeAssessmentTotals(
+          {
+            tc_attendance: Number(m.tc_attendance || 0),
+            tc_class_test: Number(m.tc_class_test || 0),
+            tc_quiz: Number(m.tc_quiz || 0),
+            tc_midterm: Number(m.tc_midterm || 0),
+            tc_assignment: Number(m.tc_assignment || 0),
+            pc_attendance: Number(m.pc_attendance || 0),
+            pc_oral: Number(m.pc_oral || 0),
+            pc_homework: Number(m.pc_homework || 0),
+            pc_behavior: Number(m.pc_behavior || 0),
+            pc_job: Number(m.pc_job || 0),
+            pc_report: Number(m.pc_report || 0),
+            theory_exam_marks: Number(m.theory_exam_marks || 0),
+            practical_exam_marks: Number(m.practical_exam_marks || 0),
+            extra_component_marks: parseExtraComponentMarks(m.extra_component_marks),
+          },
+          bp?.components || [],
+        );
+        totalWeighted += totals.weightedGrandTotal;
+        totalWeightedMax += totals.weightedGrandMax;
+      }
 
-      let punctualityScore = 100;
+      const studentPerformanceScore =
+        totalWeightedMax > 0 ? Math.min(100, round1((totalWeighted / totalWeightedMax) * 100)) : 0;
+
+      const attRows = attRes.data || [];
+      const counts = { present: 0, absent: 0, late: 0, excused: 0 };
+      for (const r of attRows) counts[normalizeAttendanceStatus(r.status)] += 1;
+      const policies = (polRes.data || []) as unknown as AttendancePolicyConfig[];
+      const policy = resolveAttendancePolicy(policies, null, null);
+      const attMetrics = computeAttendanceMetrics(counts, policy);
+      const studentAttendanceScore = attMetrics.effectiveTotal > 0 ? attMetrics.percentage : 0;
+
+      const taRows = (taRes.data || []) as unknown as ReportTeacherAttendanceInput[];
+      const checkedRecords = taRows.filter((t) => t.status === 'checked_in' || t.status === 'checked_out');
       let avgPunctuality = 0;
-      if (teacherAttendance && teacherAttendance.length > 0) {
-        // Average punctuality (positive = early, negative = late)
-        avgPunctuality = teacherAttendance.reduce((sum, t) => sum + (t.punctuality_score || 0), 0) / teacherAttendance.length;
-        
-        // Convert to 0-100 scale
-        // Perfect score if on time or early, reduce for lateness
-        if (avgPunctuality >= 0) {
-          punctualityScore = 100;
-        } else {
-          // Deduct 5 points per minute late, minimum 0
-          punctualityScore = Math.max(0, 100 + (avgPunctuality * 5));
-        }
+      let punctualityScore = 0;
+      if (checkedRecords.length > 0) {
+        avgPunctuality =
+          checkedRecords.reduce((sum, t) => sum + Number(t.punctuality_score || 0), 0) /
+          checkedRecords.length;
+        punctualityScore =
+          avgPunctuality >= 0 ? 100 : Math.max(0, 100 + avgPunctuality * 5);
       }
 
-      // 4. Count classes
-      const { data: routines } = await supabase
-        .from('routines')
-        .select('id')
-        .eq('teacher_id', teacherId)
-        .eq('is_active', true);
-
-      const totalClasses = (routines?.length || 0) * 4; // Assuming 4 weeks
-      const classesTaken = teacherAttendance?.filter(t => t.status === 'checked_out').length || 0;
-
-      // 5. Calculate Overall Score (weighted average)
-      const overallScore = (
-        (studentPerformanceScore * 0.4) + // 40% weight
-        (studentAttendanceScore * 0.3) +  // 30% weight
-        (punctualityScore * 0.3)          // 30% weight
-      );
-
-      setPerformance({
-        studentPerformanceScore: Math.round(studentPerformanceScore * 10) / 10,
-        studentAttendanceScore: Math.round(studentAttendanceScore * 10) / 10,
-        punctualityScore: Math.round(punctualityScore * 10) / 10,
-        overallScore: Math.round(overallScore * 10) / 10,
-        totalClasses,
-        classesTaken,
-        avgStudentMarks: Math.round(avgMarks * 10) / 10,
-        avgStudentAttendance: Math.round(studentAttendanceScore * 10) / 10,
-        avgPunctuality: Math.round(avgPunctuality * 10) / 10
+      const workloadRows = buildTeachingWorkloadAndCompletionReport({
+        allocations: (allocRes.data || []) as unknown as ReportAllocationInput[],
+        routines: (routinesRes.data || []) as unknown as ReportRoutineInput[],
+        teacherAttendanceRecords: taRows,
+        studentAttendanceRecords: attRows,
+        workingDays: wdRes.data || [],
+        holidays: holRes.data || [],
+        dateFrom: monthStart,
+        dateTo: todayIso,
       });
 
-      // Fetch history records
-      const historyResult = await supabase
-        .from('teacher_performance')
-        .select('*')
-        .eq('teacher_id', teacherId)
-        .order('period_start', { ascending: false })
-        .limit(30);
+      const teacherWorkload = workloadRows[0];
+      const totalClasses = teacherWorkload?.scheduledClassesInRange ?? 0;
+      const classesTaken = teacherWorkload?.completedClassesInRange ?? 0;
 
-      setHistory((historyResult.data || []) as PerformanceRecord[]);
+      const overallScore =
+        studentPerformanceScore * 0.4 +
+        studentAttendanceScore * 0.3 +
+        punctualityScore * 0.3;
 
-    } catch (error: any) {
+      setPerformance({
+        studentPerformanceScore: round1(studentPerformanceScore),
+        studentAttendanceScore: round1(studentAttendanceScore),
+        punctualityScore: round1(punctualityScore),
+        overallScore: round1(overallScore),
+        totalClasses,
+        classesTaken,
+        avgStudentMarks: round1(studentPerformanceScore),
+        avgStudentAttendance: round1(studentAttendanceScore),
+        avgPunctuality: round1(avgPunctuality),
+      });
+
+      setHistory((historyRes.data || []) as unknown as PerformanceRecord[]);
+    } catch (error: unknown) {
       console.error('Error calculating performance:', error);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    calculatePerformance();
   }, [teacherId]);
 
-  // Get performance grade
+  useEffect(() => {
+    void calculatePerformance();
+  }, [calculatePerformance]);
+
+  useLiveSync(['marks', 'attendance', 'routines', 'assignments'], calculatePerformance, {
+    enabled: Boolean(teacherId),
+  });
+
   const getGrade = (score: number) => {
     if (score >= 90) return { grade: 'A+', label: 'Outstanding', color: 'text-success' };
     if (score >= 80) return { grade: 'A', label: 'Excellent', color: 'text-success' };
@@ -186,6 +267,6 @@ export const useTeacherPerformance = (teacherId?: string) => {
     history,
     loading,
     getGrade,
-    refetch: calculatePerformance
+    refetch: calculatePerformance,
   };
 };

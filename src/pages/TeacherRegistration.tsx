@@ -4,10 +4,13 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { supabase } from '@/integrations/supabase/client';
+import { onboardUserInNeon } from '@/lib/neon-onboarding';
+import { logActivity } from '@/lib/neon-admin';
+import { emitSync } from '@/lib/realtime-sync';
 import { useAuth } from '@/hooks/useAuth';
 import { useProfile } from '@/hooks/useProfile';
 import { useUserRole } from '@/hooks/useUserRole';
-import Header from '@/components/Header';
+import DashboardLayout from '@/components/DashboardLayout';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +23,7 @@ import {
   Calendar, BadgeCheck, Save, Globe, Heart, Shield, CreditCard
 } from 'lucide-react';
 import BulkImport from '@/components/BulkImport';
+import CredentialsDialog, { CredentialsTarget } from '@/components/CredentialsDialog';
 
 const teacherFormSchema = z.object({
   full_name: z.string().min(2, 'Name must be at least 2 characters'),
@@ -64,6 +68,7 @@ const departments = [
 
 const systemRoles = [
   { value: 'teacher', label: 'Teacher' },
+  { value: 'hod', label: 'Head of Department (HOD)' },
   { value: 'admin', label: 'Admin' },
   { value: 'accountant', label: 'Accounts Officer' },
 ];
@@ -81,6 +86,7 @@ const TeacherRegistration = () => {
   const { profile, loading: profileLoading } = useProfile();
   const { isAdmin, loading: roleLoading } = useUserRole(user?.id);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [credentialsTarget, setCredentialsTarget] = useState<CredentialsTarget | null>(null);
 
   const form = useForm<TeacherFormValues>({
     resolver: zodResolver(teacherFormSchema),
@@ -111,40 +117,53 @@ const TeacherRegistration = () => {
     setIsSubmitting(true);
     try {
       const { data: existingTeacher } = await supabase
-        .from('teachers').select('id').eq('employee_id', values.employee_id).maybeSingle();
-      if (existingTeacher) { 
-        toast.error('This Employee ID is already registered'); 
-        setIsSubmitting(false); 
-        return; 
+        .from('teachers')
+        .select('id, is_deleted')
+        .eq('employee_id', values.employee_id.trim())
+        .maybeSingle();
+      if (existingTeacher) {
+        toast.error(
+          existingTeacher.is_deleted
+            ? 'This Employee ID exists in Recycle Bin — restore or permanently delete it first'
+            : 'This Employee ID is already registered'
+        );
+        setIsSubmitting(false);
+        return;
       }
 
-      const { data, error } = await supabase.functions.invoke('invite-user', {
-        body: {
-          email: values.email,
-          full_name: values.full_name,
-          phone: values.phone,
-          role: 'teacher',
-          employee_id: values.employee_id,
-          designation: values.designation,
-          department: values.department,
-          user_system_role: values.system_role,
-          joining_date: values.joining_date || null,
-          linkedin_id: values.linkedin_id || null,
-          google_sites: values.google_sites || null,
-          emergency_contact: values.emergency_contact || null,
-          nid_number: values.nid_number || null,
-          blood_group: values.blood_group || null,
-        }
+      const result = await onboardUserInNeon({
+        email: values.email,
+        full_name: values.full_name,
+        phone: values.phone,
+        role: 'teacher',
+        employee_id: values.employee_id,
+        designation: values.designation,
+        department: values.department,
+        user_system_role: values.system_role,
+        joining_date: values.joining_date || null,
+        linkedin_id: values.linkedin_id || null,
+        google_sites: values.google_sites || null,
+        emergency_contact: values.emergency_contact || null,
+        nid_number: values.nid_number || null,
+        blood_group: values.blood_group || null,
       });
 
-      if (error) throw error;
-      if (data?.error) throw new Error(data.error);
+      await logActivity('create', 'teacher', result.user_id ?? values.employee_id, {
+        name: values.full_name.trim(),
+        email: values.email.trim(),
+        role: values.system_role,
+      });
+      emitSync(['teachers', 'users', 'roles']);
 
-      if (data?.temp_password) {
-        toast.success(`Faculty member registered successfully! Temporary Password: ${data.temp_password}`, { duration: 10000 });
-      } else {
-        toast.success('Faculty member registered successfully');
-      }
+      toast.success(result.message, { duration: result.temp_password ? 10000 : 4000 });
+      setCredentialsTarget({
+        userId: result.user_id,
+        email: values.email.trim(),
+        fullName: values.full_name.trim(),
+        roleLabel: values.system_role,
+        employeeOrRoll: values.employee_id.trim(),
+        tempPassword: result.temp_password,
+      });
       form.reset();
     } catch (err: any) {
       console.error(err);
@@ -157,9 +176,8 @@ const TeacherRegistration = () => {
   const handleLogout = async () => { await signOut(); navigate('/auth'); };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Header userName={profile?.full_name} userRole="admin" onLogout={handleLogout} />
-      <main className="container mx-auto px-4 py-6 max-w-3xl">
+    <DashboardLayout>
+      <div className="max-w-3xl mx-auto">
         <div className="flex items-center gap-4 mb-6">
           <Button variant="ghost" size="icon" onClick={() => navigate('/admin')} className="shrink-0">
             <ArrowLeft className="w-5 h-5" />
@@ -205,7 +223,7 @@ const TeacherRegistration = () => {
                     <FormField control={form.control} name="designation" render={({ field }) => (
                       <FormItem>
                         <FormLabel>Designation *</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl><SelectTrigger><div className="flex items-center gap-2"><Briefcase className="w-4 h-4 text-muted-foreground" /><SelectValue placeholder="Select designation" /></div></SelectTrigger></FormControl>
                           <SelectContent className="bg-popover border shadow-lg z-50">
                             {designations.map(d => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
@@ -217,7 +235,7 @@ const TeacherRegistration = () => {
                     <FormField control={form.control} name="department" render={({ field }) => (
                       <FormItem>
                         <FormLabel>Department *</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl><SelectTrigger><div className="flex items-center gap-2"><Building className="w-4 h-4 text-muted-foreground" /><SelectValue placeholder="Select department" /></div></SelectTrigger></FormControl>
                           <SelectContent className="bg-popover border shadow-lg z-50">
                             {departments.map(d => <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>)}
@@ -243,7 +261,7 @@ const TeacherRegistration = () => {
                     <FormField control={form.control} name="system_role" render={({ field }) => (
                       <FormItem>
                         <FormLabel>System Role *</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl><SelectTrigger><div className="flex items-center gap-2"><Shield className="w-4 h-4 text-muted-foreground" /><SelectValue placeholder="Select system role" /></div></SelectTrigger></FormControl>
                           <SelectContent className="bg-popover border shadow-lg z-50">
                             {systemRoles.map(r => <SelectItem key={r.value} value={r.value}>{r.label}</SelectItem>)}
@@ -301,7 +319,7 @@ const TeacherRegistration = () => {
                     <FormField control={form.control} name="blood_group" render={({ field }) => (
                       <FormItem>
                         <FormLabel>Blood Group</FormLabel>
-                        <Select onValueChange={field.onChange} defaultValue={field.value}>
+                        <Select onValueChange={field.onChange} value={field.value}>
                           <FormControl><SelectTrigger><div className="flex items-center gap-2"><Heart className="w-4 h-4 text-muted-foreground" /><SelectValue placeholder="Select blood group" /></div></SelectTrigger></FormControl>
                           <SelectContent className="bg-popover border shadow-lg z-50">
                             {bloodGroups.map(b => <SelectItem key={b.value} value={b.value}>{b.label}</SelectItem>)}
@@ -326,8 +344,9 @@ const TeacherRegistration = () => {
             </Form>
           </CardContent>
         </Card>
-      </main>
-    </div>
+      </div>
+      <CredentialsDialog target={credentialsTarget} onClose={() => setCredentialsTarget(null)} />
+    </DashboardLayout>
   );
 };
 

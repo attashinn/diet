@@ -2,14 +2,16 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2, Save, Users, CalendarDays, Percent } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
+import { useFinanceOperations } from '@/hooks/useFinancePortal';
 import { useProfile } from '@/hooks/useProfile';
 import { useFees } from '@/hooks/useFees';
 import { useStudents } from '@/hooks/useStudents';
 import { useTechnologies } from '@/hooks/useTechnologies';
 import { useScholarships } from '@/hooks/useScholarships';
+import { emitSync } from '@/lib/realtime-sync';
 import { normalizeTechnologyCode } from '@/hooks/useSubjects';
 import { supabase } from '@/integrations/supabase/client';
-import Sidebar from '@/components/Sidebar';
+import DashboardLayout from '@/components/DashboardLayout';
 import TechnologySelector from '@/components/TechnologySelector';
 import SemesterSelector from '@/components/SemesterSelector';
 import { Button } from '@/components/ui/button';
@@ -27,6 +29,7 @@ const BatchFeeDeclaration = () => {
   const { profile, loading: profileLoading } = useProfile();
   const { technologies } = useTechnologies();
   const { calculateWaiver } = useScholarships();
+  const { bulkGenerateSemesterFees } = useFinanceOperations({ enabled: false });
 
   const [selectedTechnology, setSelectedTechnology] = useState('Computer Science and Technology');
   const [selectedSemester, setSelectedSemester] = useState(1);
@@ -126,25 +129,37 @@ const BatchFeeDeclaration = () => {
         }
       }
 
+      // Deduplicate against already billed (student_id, fee_id) entries
+      const stuIds = filteredStudents.map((s) => s.id);
+      const { data: existingRows } = await supabase
+        .from('student_fees')
+        .select('student_id, fee_id')
+        .in('student_id', stuIds)
+        .in('fee_id', selectedFeeIds);
+
+      const existingKeys = new Set(
+        (existingRows || []).map((r) => `${r.student_id}:${r.fee_id}`),
+      );
+      const newRecords = studentFeeRecords.filter(
+        (rec) => !existingKeys.has(`${rec.student_id}:${rec.fee_id}`),
+      );
+
+      if (newRecords.length === 0) {
+        toast.info('All selected fees are already billed to these students');
+        setIsSaving(false);
+        return;
+      }
+
       // Insert in batches of 100
-      for (let i = 0; i < studentFeeRecords.length; i += 100) {
-        const chunk = studentFeeRecords.slice(i, i + 100);
+      for (let i = 0; i < newRecords.length; i += 100) {
+        const chunk = newRecords.slice(i, i + 100);
         const { error } = await supabase.from('student_fees').insert(chunk);
         if (error) throw error;
       }
 
-      // Also record as revenue in ledger
-      const totalDeclared = studentFeeRecords.reduce((s, r) => s + r.amount_due, 0);
-      await supabase.from('ledger_entries').insert([{
-        entry_type: 'revenue',
-        category: 'student_fee',
-        description: `Batch ${batch || 'All'} - Semester ${selectedSemester} Fee Declaration`,
-        amount: totalDeclared,
-        recorded_by: profile?.id,
-      }]);
-
+      emitSync('fees');
       toast.success(
-        `Declared ${selectedFees.length} fee(s) across ${filteredStudents.length} student(s)`
+        `Declared ${newRecords.length} new invoice item(s) across ${filteredStudents.length} student(s)`,
       );
 
       setSelectedFeeIds([]);
@@ -173,19 +188,43 @@ const BatchFeeDeclaration = () => {
   };
 
   return (
-    <div className="min-h-screen bg-background">
-      <Sidebar userRole={userRole} userName={profile?.full_name} onLogout={handleLogout} />
-
-      <div className="ml-[260px] transition-all duration-300">
-        <main className="container mx-auto px-4 py-8 max-w-7xl">
-          <div className="flex items-center gap-4 mb-6">
-            <Button variant="ghost" size="icon" onClick={() => navigate(-1)}>
-              <ArrowLeft className="w-5 h-5" />
-            </Button>
-            <div>
-              <h1 className="text-2xl font-bold text-foreground">Batch Fee Declaration</h1>
-              <p className="text-muted-foreground text-sm">Issue collective invoices and apply scholarships across batches</p>
+    <DashboardLayout>
+      <div className="space-y-6 animate-fade-in">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => navigate(-1)}>
+                <ArrowLeft className="w-4 h-4" />
+              </Button>
+              <div>
+                <h1 className="text-2xl font-semibold tracking-tight text-foreground">Batch Fee Declaration</h1>
+                <p className="text-muted-foreground text-sm">Issue collective invoices, structured semester packages, and merit waivers across batches</p>
+              </div>
             </div>
+            <Button
+              variant="outline"
+              disabled={isSaving}
+              onClick={async () => {
+                setIsSaving(true);
+                try {
+                  const res = await bulkGenerateSemesterFees(
+                    technologyCode,
+                    selectedSemester,
+                    batch || null,
+                  );
+                  toast.success(
+                    `Processed ${res.processed_students} student(s), created ${res.fees_created} new semester fee invoice(s)`,
+                  );
+                } catch (e) {
+                  toast.error(e instanceof Error ? e.message : 'Bulk generation failed');
+                } finally {
+                  setIsSaving(false);
+                }
+              }}
+              data-testid="bulk-generate-semester-btn"
+            >
+              {isSaving ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Save className="w-4 h-4 mr-1.5" />}
+              Bulk Generate Semester Package (Sem {selectedSemester})
+            </Button>
           </div>
 
           {/* Filters */}
@@ -277,7 +316,7 @@ const BatchFeeDeclaration = () => {
                       const waivers: Record<string, number> = {};
                       filteredStudents.forEach(student => {
                         if (student.admission_gpa && student.admission_gpa > 0) {
-                          const waiver = calculateWaiver(student.admission_gpa);
+                          const waiver = calculateWaiver(student.admission_gpa, Boolean(student.is_golden_a_plus));
                           if (waiver > 0) waivers[student.id] = waiver;
                         }
                       });
@@ -393,9 +432,8 @@ const BatchFeeDeclaration = () => {
               </CardContent>
             </Card>
           )}
-        </main>
       </div>
-    </div>
+    </DashboardLayout>
   );
 };
 

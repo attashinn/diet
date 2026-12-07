@@ -13,10 +13,19 @@ interface SubjectCardProps {
   subject: Subject;
   onClick?: () => void;
   attendancePercentage?: number;
+  minAttendancePercentage?: number;
   totalMarks?: number;
+  maxMarks?: number;
 }
 
-const SubjectCard = ({ subject, onClick, attendancePercentage, totalMarks }: SubjectCardProps) => {
+const SubjectCard = ({
+  subject,
+  onClick,
+  attendancePercentage,
+  minAttendancePercentage = 80,
+  totalMarks,
+  maxMarks,
+}: SubjectCardProps) => {
   const getTypeIcon = () => {
     switch (subject.type) {
       case 'theory':
@@ -73,15 +82,24 @@ const SubjectCard = ({ subject, onClick, attendancePercentage, totalMarks }: Sub
           {attendancePercentage !== undefined && (
             <div className="text-center">
               <p className="text-xs text-muted-foreground">Attendance</p>
-              <p className={`font-bold ${attendancePercentage >= 80 ? 'text-success' : 'text-destructive'}`}>
+              <p
+                className={`font-bold ${
+                  attendancePercentage >= minAttendancePercentage
+                    ? 'text-success'
+                    : 'text-destructive'
+                }`}
+              >
                 {attendancePercentage}%
               </p>
             </div>
           )}
           {totalMarks !== undefined && (
             <div className="text-center">
-              <p className="text-xs text-muted-foreground">Total Marks</p>
-              <p className="font-bold text-primary">{totalMarks}</p>
+              <p className="text-xs text-muted-foreground">Released Marks</p>
+              <p className="font-bold text-primary">
+                {totalMarks}
+                {maxMarks ? <span className="text-xs font-normal text-muted-foreground"> / {maxMarks}</span> : null}
+              </p>
             </div>
           )}
         </div>

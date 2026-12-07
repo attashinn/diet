@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
+import { useLiveSync } from '@/lib/realtime-sync';
 import type { StudentFeeRow } from '@/lib/fees/calc';
 
 export interface DueSummaryRow {
@@ -30,8 +31,8 @@ export function useStudentDues(studentId?: string | null) {
         supabase
           .from('student_fees')
           .select(`
-            id, student_id, fee_id, amount_due, amount_paid, late_fine_amount,
-            due_date, paid_date, status, fee_category, semester_number, month_number,
+            id, student_id, fee_id, amount_due, original_amount, waiver_percentage, amount_paid, late_fine_amount,
+            due_date, paid_date, status, is_restricted, fee_category, semester_number, month_number,
             fee:fees!student_fees_fee_id_fkey ( fee_type, description, technology_code )
           `)
           .eq('student_id', studentId)
@@ -51,6 +52,7 @@ export function useStudentDues(studentId?: string | null) {
   }, [studentId]);
 
   useEffect(() => { refresh(); }, [refresh]);
+  useLiveSync(['fees'], refresh, { enabled: Boolean(studentId) });
 
   return { fees, summary, loading, error, refresh };
 }
